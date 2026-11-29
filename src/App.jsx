@@ -46,6 +46,7 @@ const AdminEscrowSla = lazy(() => import('./pages/AdminEscrowSla'));
 const AdminRefundTasks = lazy(() => import('./pages/AdminRefundTasks'));
 const SwapSimulator = lazy(() => import('./pages/SwapSimulator'));
 const AdminSubscriptions = lazy(() => import('./pages/AdminSubscriptions'));
+const AdminShipping = lazy(() => import('./pages/AdminShipping'));
 const AdminUpload = lazy(() => import('./pages/AdminUpload'));
 const AdminTrash = lazy(() => import('./pages/AdminTrash'));
 const ShippingLabelPage = lazy(() => import('./pages/ShippingLabel'));
@@ -394,6 +395,20 @@ export default function App() {
                   ? null
                   : isAdmin
                   ? <FeeManagement />
+                  : <Navigate to="/" />
+                : <Navigate to="/" />
+            }
+          />
+
+          {/* Rota Admin Frete (Protegida + Admin) */}
+          <Route
+            path="/admin/shipping"
+            element={
+              session
+                ? adminLoading
+                  ? null
+                  : isAdmin
+                  ? <AdminShipping />
                   : <Navigate to="/" />
                 : <Navigate to="/" />
             }
