@@ -333,7 +333,7 @@ export default function ItemDetails() {
             <div className="relative group perspective-1000">
               <div className="absolute -inset-0.5 bg-gradient-to-br from-gold-premium/30 to-charcoal-light rounded-[2.5rem] blur opacity-30 group-hover:opacity-60 transition duration-1000 animate-pulse-slow"></div>
               
-              <div className={`relative ${isDvd ? 'aspect-video' : 'aspect-square'} rounded-[2.5rem] overflow-hidden border border-white/10 bg-charcoal-mid shadow-2xl transform transition-transform duration-700 group-hover:scale-[1.02] group-hover:rotate-1`}>
+              <div className={`relative ${isDvd ? 'aspect-[3/4]' : 'aspect-square'} rounded-[2.5rem] overflow-hidden border border-white/10 bg-charcoal-mid shadow-2xl transform transition-transform duration-700 group-hover:scale-[1.02] group-hover:rotate-1`}>
                 {/* Badges on Image */}
                 <div className="absolute top-6 left-6 z-20 flex flex-col gap-3 items-start">
                   <div className="flex items-center gap-2 px-4 py-2 bg-charcoal-deep/80 backdrop-blur-md border border-gold-premium/20 rounded-xl shadow-lg">

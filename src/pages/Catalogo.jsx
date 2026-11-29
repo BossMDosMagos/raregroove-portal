@@ -311,7 +311,7 @@ export default function Catalogo() {
                   className="animate-fade-in"
                   style={{ animationDelay: `${index * 30}ms` }}
                 >
-                  <ItemCard item={item} forceVideo={mediaTab === 'dvd'} />
+                  <ItemCard item={item} portraitFrame={mediaTab === 'dvd'} />
                 </div>
               ))}
             </div>

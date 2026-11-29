@@ -40,7 +40,7 @@ const getConditionColor = (condition) => {
   return 'text-orange-400';
 };
 
-export const ItemCard = ({ item, onPlay, forceVideo = false }) => {
+export const ItemCard = ({ item, onPlay, portraitFrame = false }) => {
   const navigate = useNavigate();
   const { t } = useI18n();
   const [imageError, setImageError] = useState(false);
@@ -70,16 +70,17 @@ export const ItemCard = ({ item, onPlay, forceVideo = false }) => {
   const coverUrl = item.cover_url || item.image_url;
   const showPlaceholder = !coverUrl || imageError;
   const isDvd = String(item?.metadata?.mediaType || '').toUpperCase() === 'DVD';
-  // Na aba exclusiva de DVDs todos os cards são 16:9; na aba mista mantemos o quadrado.
-  const useVideoFrame = isDvd && forceVideo;
+  // Na aba exclusiva de DVDs todos os cards usam o formato retrato da capa (3:4);
+  // na aba mista mantemos o quadrado para não quebrar a homogeneidade da grade.
+  const usePortraitFrame = isDvd && portraitFrame;
 
   return (
     <div 
       onClick={() => navigate(`/item/${item.id}`)}
       className="cursor-pointer group relative rounded-2xl overflow-hidden bg-charcoal-deep/50 border border-white/5 hover:border-gold-premium/40 transition-all duration-500 hover:shadow-[0_0_40px_-10px_rgba(212,175,55,0.3)]"
     >
-      {/* Cover Image Container — quadrado na vitrine mista, 16:9 na aba de DVDs */}
-      <div className={`${useVideoFrame ? 'aspect-video' : 'aspect-square'} w-full relative overflow-hidden bg-charcoal-deep`}>
+      {/* Cover Image Container — quadrado na vitrine mista, retrato 3:4 na aba de DVDs */}
+      <div className={`${usePortraitFrame ? 'aspect-[3/4]' : 'aspect-square'} w-full relative overflow-hidden bg-charcoal-deep`}>
         {/* Always Visible Overlay with Item Details */}
         <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent z-10 flex flex-col justify-end p-4">
           {/* Availability Badges */}
