@@ -26,7 +26,7 @@ export default function ItemDetails() {
   const [sending, setSending] = useState(false);
   const [swapModalOpen, setSwapModalOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
-  const [isInWishlist, setIsInWishlist] = useState(false);
+  const [isFavorite, setIsFavorite] = useState(false);
 
   // Envia visitantes ao Login e retoma a ação (compra/troca) após autenticar.
   const requireLogin = (target = `/item/${id}`) => {
@@ -109,12 +109,21 @@ export default function ItemDetails() {
 
       setItem(itemData);
 
-      // Verificar wishlist
+      // Verificar se o item está nos favoritos do usuário
       try {
-        const wishlist = JSON.parse(localStorage.getItem('rg_wishlist') || '[]');
-        setIsInWishlist(Array.isArray(wishlist) && wishlist.includes(itemData.id));
+        if (user?.id) {
+          const { data: fav } = await supabase
+            .from('favorites')
+            .select('id')
+            .eq('user_id', user.id)
+            .eq('item_id', itemData.id)
+            .maybeSingle();
+          setIsFavorite(Boolean(fav));
+        } else {
+          setIsFavorite(false);
+        }
       } catch {
-        setIsInWishlist(false);
+        setIsFavorite(false);
       }
 
       // Buscar o perfil do vendedor
@@ -184,20 +193,33 @@ export default function ItemDetails() {
     fetchItem();
   }, [id, navigate, t]);
 
-  const toggleWishlist = () => {
+  const toggleFavorite = async () => {
     if (!item) return;
-    const wishlist = JSON.parse(localStorage.getItem('rg_wishlist') || '[]');
-    
-    if (isInWishlist) {
-      const updatedWishlist = wishlist.filter(wishId => wishId !== item.id);
-      localStorage.setItem('rg_wishlist', JSON.stringify(updatedWishlist));
-      setIsInWishlist(false);
-      toast.success(t('catalog.actions.removedFromWishlist'));
-    } else {
-      wishlist.push(item.id);
-      localStorage.setItem('rg_wishlist', JSON.stringify(wishlist));
-      setIsInWishlist(true);
-      toast.success(t('catalog.actions.addedToWishlist'));
+    if (!currentUser) {
+      requireLogin(`/item/${item.id}`);
+      return;
+    }
+
+    try {
+      if (isFavorite) {
+        const { error } = await supabase
+          .from('favorites')
+          .delete()
+          .eq('user_id', currentUser.id)
+          .eq('item_id', item.id);
+        if (error) throw error;
+        setIsFavorite(false);
+        toast.success(t('catalog.actions.removedFromWishlist') || 'Removido dos favoritos');
+      } else {
+        const { error } = await supabase
+          .from('favorites')
+          .insert([{ user_id: currentUser.id, item_id: item.id }]);
+        if (error) throw error;
+        setIsFavorite(true);
+        toast.success(t('catalog.actions.addedToWishlist') || 'Adicionado aos favoritos');
+      }
+    } catch (error) {
+      toast.error('Não foi possível atualizar os favoritos', { description: error.message });
     }
   };
 
@@ -309,14 +331,16 @@ export default function ItemDetails() {
 
           <div className="flex gap-4">
             <button 
-              onClick={toggleWishlist}
+              onClick={toggleFavorite}
+              title={isFavorite ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
+              aria-label={isFavorite ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
               className={`p-3 rounded-2xl border transition-all duration-300 ${
-                isInWishlist 
+                isFavorite 
                   ? 'bg-gold-premium text-charcoal-deep border-gold-premium shadow-[0_0_20px_rgba(212,175,55,0.3)]' 
                   : 'bg-white/5 border-white/10 text-white/60 hover:text-white hover:border-gold-premium/30 hover:bg-gold-premium/5'
               }`}
             >
-              <Heart size={20} className={isInWishlist ? 'fill-current' : ''} />
+              <Heart size={20} className={isFavorite ? 'fill-current' : ''} />
             </button>
             <button 
               onClick={handleShare}

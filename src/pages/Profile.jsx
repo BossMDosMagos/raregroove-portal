@@ -6,11 +6,12 @@ import { fetchUserAddresses, createAddress, updateAddress, deleteAddress, setAdd
 import Avatar from '../components/Avatar';
 import { RatingDisplay, EliteBadge, ReviewCard, RatingStats } from '../components/RatingComponents';
 import { WishlistModal, WishlistCard, WishlistEmptyState } from '../components/WishlistComponents';
+import { ItemCard } from '../components/ItemCard';
 import { FinancialDashboard } from '../components/FinancialComponents';
 import { InfoBox, Pill } from '../components/UIComponents';
 import {
   User, Star, RefreshCw, ShoppingBag, Settings, LogOut, Loader2, Gift,
-  MapPin, Phone, Edit3, Save, X, Disc, Heart, MessageSquare, CreditCard, Users, Camera, Plus, Trash2, CheckCircle2, AlertCircle, DollarSign
+  MapPin, Phone, Edit3, Save, X, Disc, Heart, MessageSquare, CreditCard, Users, Camera, Plus, Trash2, CheckCircle2, AlertCircle, DollarSign, Search
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useI18n } from '../contexts/I18nContext.jsx';
@@ -132,6 +133,7 @@ export default function Profile() {
   const [items, setItems] = useState([]);
   const [messages, setMessages] = useState([]);
   const [wishlistItems, setWishlistItems] = useState([]);
+  const [favoriteItems, setFavoriteItems] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [sales, setSales] = useState([]);
   const [reviews, setReviews] = useState([]);
@@ -215,6 +217,14 @@ export default function Profile() {
         .order('created_at', { ascending: false });
       
       setWishlistItems(wishlistData || []);
+
+      // Favoritos (itens reais salvos pelo coração)
+      const { data: favoritesData } = await supabase
+        .from('favorites')
+        .select('item_id, items(*)')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false });
+      setFavoriteItems((favoritesData || []).map(f => f.items).filter(Boolean));
 
       // Fetch user's purchases (as buyer)
       try {
@@ -701,7 +711,8 @@ export default function Profile() {
     { id: 'swaps', label: t('profile.tabs.swaps'), icon: RefreshCw },
     { id: 'purchases', label: 'Compras', icon: ShoppingBag },
     { id: 'sales', label: 'Vendas', icon: DollarSign },
-    { id: 'wishlist', label: t('profile.tabs.wishlist'), icon: Heart },
+    { id: 'favorites', label: t('profile.tabs.favorites') || 'Favoritos', icon: Heart },
+    { id: 'wishlist', label: t('profile.tabs.alerts') || 'Alertas de Busca', icon: Search },
     { id: 'settings', label: t('profile.tabs.settings'), icon: Settings }
   ];
 
@@ -1167,12 +1178,57 @@ toast.success('Venda aprovada! O comprador foi notificado.');
             </div>
           )}
 
-          {/* LISTA DE DESEJOS */}
+          {/* FAVORITOS — itens reais salvos pelo coração */}
+          {activeTab === 'favorites' && (
+            <div className="glass-card rounded-[2.5rem] p-10 space-y-8">
+              <div className="flex items-center justify-between border-b border-gold-premium/5 pb-6">
+                <h2 className="text-xl font-black uppercase tracking-tighter text-luxury flex items-center gap-3">
+                  <Heart className="text-gold-premium" size={20} /> {t('profile.favorites.title') || 'Meus Favoritos'} ({favoriteItems.length})
+                </h2>
+              </div>
+
+              {favoriteItems.length === 0 ? (
+                <div className="text-center py-16 space-y-3">
+                  <Heart className="mx-auto text-gold-premium/20" size={48} />
+                  <p className="text-white/50 text-sm">{t('profile.favorites.empty') || 'Toque no coração de um item para salvá-lo aqui.'}</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+                  {favoriteItems.map(item => (
+                    <div key={item.id} className="relative group">
+                      <ItemCard item={item} />
+                      <button
+                        title="Remover dos favoritos"
+                        onClick={async () => {
+                          const { error } = await supabase
+                            .from('favorites')
+                            .delete()
+                            .eq('user_id', currentUser.id)
+                            .eq('item_id', item.id);
+                          if (error) {
+                            toast.error('Erro ao remover favorito');
+                            return;
+                          }
+                          setFavoriteItems(prev => prev.filter(i => i.id !== item.id));
+                          toast.success('Removido dos favoritos');
+                        }}
+                        className="absolute top-3 right-3 z-30 w-8 h-8 flex items-center justify-center rounded-full bg-black/70 border border-white/20 text-white/70 hover:text-danger hover:border-danger/50 transition-all"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ALERTAS DE BUSCA — itens ainda não cadastrados no catálogo */}
           {activeTab === 'wishlist' && (
             <div className="glass-card rounded-[2.5rem] p-10 space-y-8">
               <div className="flex items-center justify-between border-b border-gold-premium/5 pb-6">
                 <h2 className="text-xl font-black uppercase tracking-tighter text-luxury flex items-center gap-3">
-                  <Heart className="text-gold-premium" size={20} /> {t('profile.wishlist.title')} ({wishlistItems.length})
+                  <Search className="text-gold-premium" size={20} /> {t('profile.alerts.title') || 'Meus Alertas de Busca'} ({wishlistItems.length})
                 </h2>
                 <button
                   onClick={() => {
