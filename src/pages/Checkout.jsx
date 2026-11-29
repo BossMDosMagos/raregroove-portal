@@ -272,8 +272,18 @@ export default function Checkout() {
             toast.error('Frete indisponível', { description: msg });
           }
         } catch (shippingErr) {
-          setShippingError(shippingErr.message || 'Erro ao calcular frete');
-          toast.error('Erro ao calcular frete', { description: shippingErr.message });
+          // A Edge Function responde 400 para CEP inválido; o client transforma
+          // em FunctionsHttpError. Extrai a mensagem real do corpo da resposta.
+          let msg = shippingErr.message || 'Erro ao calcular frete';
+          try {
+            const ctx = shippingErr.context;
+            if (ctx && typeof ctx.json === 'function') {
+              const body = await ctx.json();
+              if (body?.error) msg = body.error;
+            }
+          } catch { /* mantém mensagem genérica */ }
+          setShippingError(msg);
+          toast.error('Frete indisponível', { description: msg });
         }
 
         // Métodos de pagamento disponíveis (cartão de crédito é via Mercado Pago)
