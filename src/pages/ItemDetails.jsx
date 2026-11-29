@@ -284,6 +284,7 @@ export default function ItemDetails() {
   const blockedByReserve = Boolean(
     item?.allow_sale && reserveActive && !reservedByMe && !localReserveForThis
   );
+  const isDvd = String(item?.metadata?.mediaType || '').toUpperCase() === 'DVD';
 
   return (
     <div className="min-h-screen bg-charcoal-deep text-white py-12 px-4 md:px-8 pt-28 selection:bg-gold-premium/30 selection:text-gold-light">
@@ -332,7 +333,7 @@ export default function ItemDetails() {
             <div className="relative group perspective-1000">
               <div className="absolute -inset-0.5 bg-gradient-to-br from-gold-premium/30 to-charcoal-light rounded-[2.5rem] blur opacity-30 group-hover:opacity-60 transition duration-1000 animate-pulse-slow"></div>
               
-              <div className="relative aspect-square rounded-[2.5rem] overflow-hidden border border-white/10 bg-charcoal-mid shadow-2xl transform transition-transform duration-700 group-hover:scale-[1.02] group-hover:rotate-1">
+              <div className={`relative ${isDvd ? 'aspect-video' : 'aspect-square'} rounded-[2.5rem] overflow-hidden border border-white/10 bg-charcoal-mid shadow-2xl transform transition-transform duration-700 group-hover:scale-[1.02] group-hover:rotate-1`}>
                 {/* Badges on Image */}
                 <div className="absolute top-6 left-6 z-20 flex flex-col gap-3 items-start">
                   <div className="flex items-center gap-2 px-4 py-2 bg-charcoal-deep/80 backdrop-blur-md border border-gold-premium/20 rounded-xl shadow-lg">
@@ -352,11 +353,28 @@ export default function ItemDetails() {
                 </div>
 
                 {item?.image_url ? (
-                  <img 
-                    src={item.image_url} 
-                    alt={item.title} 
-                    className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110" 
-                  />
+                  isDvd ? (
+                    <>
+                      {/* Fundo difuso da própria capa preenche o 16:9 sem cortar a arte */}
+                      <img
+                        src={item.image_url}
+                        alt=""
+                        aria-hidden="true"
+                        className="absolute inset-0 w-full h-full object-cover blur-2xl scale-110 opacity-40"
+                      />
+                      <img
+                        src={item.image_url}
+                        alt={item.title}
+                        className="relative w-full h-full object-contain transition-transform duration-1000 group-hover:scale-105"
+                      />
+                    </>
+                  ) : (
+                    <img 
+                      src={item.image_url} 
+                      alt={item.title} 
+                      className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110" 
+                    />
+                  )
                 ) : (
                   <div className="w-full h-full flex items-center justify-center bg-charcoal-mid">
                     <Disc size={100} className="text-white/5 animate-spin-slow" />
