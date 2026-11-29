@@ -28,6 +28,7 @@ export default function Checkout() {
   const [settings, setSettings] = useState(null);
   const [shippingCost, setShippingCost] = useState(0);
   const [shippingDays, setShippingDays] = useState(null);
+  const [shippingError, setShippingError] = useState(null);
   
   // Pagamento
   const [paying, setPaying] = useState(false);
@@ -240,10 +241,11 @@ export default function Checkout() {
         try {
           const fromCep = itemsData[0]?.shipping_from_cep || finalSettings.default_shipping_from_cep || '';
           const toCep = buyerProfile?.cep || '';
+          // Peso padrão: 0,15kg por mídia (CD). Itens com peso próprio prevalecem.
           const weightKg = itemsData.reduce(
-            (sum, i) => sum + Number(i.shipping_weight_kg || 1),
+            (sum, i) => sum + (Number(i.shipping_weight_kg) || 0.15),
             0
-          ) || 1;
+          ) || 0.15;
           const itemPriceForShipping = itemsData.reduce(
             (sum, i) => sum + Number(i.price || 0),
             0
@@ -263,11 +265,15 @@ export default function Checkout() {
           if (shippingData?.data?.cost != null) {
             setShippingCost(Number(shippingData.data.cost));
             setShippingDays(shippingData.data.estimatedDays);
-          } else if (shippingData?.error) {
-            console.warn('[Checkout] Frete não calculado:', shippingData.error);
+            setShippingError(null);
+          } else {
+            const msg = shippingData?.error || 'Não foi possível calcular o frete para este CEP';
+            setShippingError(msg);
+            toast.error('Frete indisponível', { description: msg });
           }
         } catch (shippingErr) {
-          console.warn('[Checkout] Erro ao calcular frete:', shippingErr);
+          setShippingError(shippingErr.message || 'Erro ao calcular frete');
+          toast.error('Erro ao calcular frete', { description: shippingErr.message });
         }
 
         // Métodos de pagamento disponíveis (cartão de crédito é via Mercado Pago)
@@ -680,9 +686,20 @@ const handlePaymentSuccess = async (paymentData) => {
                     Frete{shippingDays ? ` · até ${shippingDays} dias` : ''}
                   </span>
                   <span className="text-white font-bold">
-                    {shippingCost > 0 ? formatCurrency(shippingCost, currency) : t('checkout.labels.shippingPending') || 'A calcular'}
+                    {shippingError
+                      ? 'Indisponível'
+                      : shippingCost > 0
+                        ? formatCurrency(shippingCost, currency)
+                        : t('checkout.labels.shippingPending') || 'A calcular'}
                   </span>
                 </div>
+
+                {shippingError && (
+                  <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-xs text-danger leading-relaxed">
+                    <strong className="block uppercase tracking-widest mb-1">CEP inválido ou fora da área de entrega</strong>
+                    {shippingError}. Atualize seu CEP no perfil para continuar.
+                  </div>
+                )}
 
                 <div className="flex justify-between items-center group pb-4 border-b border-gold-premium/10">
                   <span className="text-silver-premium/40 text-[10px] font-black uppercase tracking-widest group-hover:text-silver-premium/60 transition-colors">{t('checkout.labels.processing')}</span>
@@ -701,7 +718,7 @@ const handlePaymentSuccess = async (paymentData) => {
               <div className="space-y-4 pt-4">
                 {!showPayment && !paymentSuccess && (
                   <button
-                    disabled={displayedGateways.length === 0}
+                    disabled={displayedGateways.length === 0 || Boolean(shippingError)}
                     onClick={() => setShowPayment(true)}
                     className="w-full bg-gold-premium text-charcoal-deep py-6 rounded-2xl font-black uppercase tracking-[0.2em] text-xs hover:shadow-[0_0_40px_rgba(212,175,55,0.4)] hover:scale-105 transition-all duration-500 disabled:opacity-30 disabled:grayscale active:scale-95 flex items-center justify-center gap-3"
                   >

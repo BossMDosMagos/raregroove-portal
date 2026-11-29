@@ -10,7 +10,7 @@ const novaFaixa = () => ({
   cep_end: '',
   price: '',
   estimated_days: '7',
-  max_weight_kg: '2',
+  max_weight_kg: '1',
   active: true,
 });
 
@@ -152,7 +152,7 @@ export default function AdminShipping() {
               <MapPin size={13} /> CEP de origem (despacho)
             </label>
             <input value={originCep} onChange={e => setOriginCep(e.target.value)} placeholder="00000000" className={inputCls} />
-            <p className="text-white/30 text-[10px] mt-2">Usado para identificar envios na mesma região (frete reduzido).</p>
+            <p className="text-white/30 text-[10px] mt-2">Origem dos despachos (atualmente Rio de Janeiro — 20000-000).</p>
           </div>
           <div>
             <label className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-[#D4AF37]/70 mb-2">
@@ -217,7 +217,7 @@ export default function AdminShipping() {
 
         <div className="glass-card rounded-[2rem] p-8 text-sm text-white/50 leading-relaxed">
           <p className="font-black uppercase tracking-widest text-[#D4AF37] mb-3">Como o valor é calculado</p>
-          <p>Preço da faixa do CEP de destino · se o destino estiver na mesma região do CEP de origem, o valor mínimo é R$ 12,00 · acréscimo de R$ 5,00 por kg acima do peso incluído · seguro configurado sobre o valor do item. O resultado aparece no checkout e é embutido no pagamento.</p>
+          <p>Preço da faixa do CEP de destino · peso incluído no preço base: até 1 kg (aprox. 6 CDs a 0,15 kg cada) · acima disso, R$ 5,00 a cada 1 kg extra, arredondando para cima · seguro configurado sobre o valor do item. CEPs inválidos ou fora das faixas bloqueiam o cálculo e o checkout. O resultado é embutido no pagamento.</p>
         </div>
       </div>
     </div>
