@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Menu, X, Search, ShoppingCart, LogOut, User, Settings, Wallet, Home, Bell, Globe, MessageSquare } from 'lucide-react';
+import { Menu, X, Search, ShoppingCart, LogOut, User, Settings, Wallet, Home, Bell, Globe, MessageSquare, Eye } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { toast } from 'sonner';
 import { useUnreadMessages } from '../contexts/UnreadMessagesContext';
@@ -21,6 +21,7 @@ export default function Navbar() {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
+  const [visitCount, setVisitCount] = useState(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const dropdownRef = useRef(null);
@@ -76,6 +77,38 @@ export default function Navbar() {
     });
 
     return () => subscription.unsubscribe();
+  }, []);
+
+  // Contador de acessos: reusa site_stats.total_visits (incrementado no App).
+  useEffect(() => {
+    const carregar = async () => {
+      try {
+        const { data } = await supabase
+          .from('site_stats')
+          .select('total_visits')
+          .eq('id', 1)
+          .maybeSingle();
+        if (data?.total_visits != null) setVisitCount(Number(data.total_visits));
+      } catch {
+        // Contador é informativo; nunca bloqueia a navegação.
+      }
+    };
+    carregar();
+
+    const channel = supabase
+      .channel('navbar-site-visits')
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'site_stats',
+        filter: 'id=eq.1',
+      }, (payload) => {
+        const valor = payload?.new?.total_visits;
+        if (valor != null) setVisitCount(Number(valor));
+      })
+      .subscribe();
+
+    return () => { supabase.removeChannel(channel); };
   }, []);
 
   // Realtime para notificações: evita que o badge do sino fique "agarrado"
@@ -178,6 +211,18 @@ export default function Navbar() {
               className="h-9 w-auto object-contain"
             />
           </Link>
+
+          {/* Contador de acessos ao lado da logomarca */}
+          {visitCount != null && (
+            <div
+              title="Acessos ao RareGroove"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-bold text-white/50"
+            >
+              <Eye size={12} className="text-gold-premium/70" />
+              <span className="tabular-nums">{visitCount.toLocaleString('pt-BR')}</span>
+              <span className="hidden lg:inline uppercase tracking-widest text-[9px]">acessos</span>
+            </div>
+          )}
 
           {/* CENTER: Navigation Links */}
           <div className="hidden md:flex items-center gap-10">

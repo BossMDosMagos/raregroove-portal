@@ -29,6 +29,10 @@ export default function Checkout() {
   const [shippingCost, setShippingCost] = useState(0);
   const [shippingDays, setShippingDays] = useState(null);
   const [shippingError, setShippingError] = useState(null);
+  // Frete por vendedor (origem real) e rateado por item para as transações.
+  const [shippingBySeller, setShippingBySeller] = useState({});
+  const [shippingByItem, setShippingByItem] = useState({});
+  const [buyerCep, setBuyerCep] = useState('');
   
   // Pagamento
   const [paying, setPaying] = useState(false);
@@ -196,6 +200,7 @@ export default function Checkout() {
           navigate('/profile');
           return;
         }
+        setBuyerCep(buyerProfile?.cep || '');
 
         // Buscar configurações de frete e taxas - BUSCA GARANTIDA
         let settingsData = null;
@@ -237,53 +242,94 @@ export default function Checkout() {
 
         setSettings(finalSettings);
 
-        // 🚚 Calcular frete por CEP do destinatário e embutir no pagamento.
+        // 🚚 Frete por VENDEDOR: a origem é SEMPRE o CEP do dono do item.
+        // Nunca usa CEP global/configurado pela plataforma como origem.
         try {
-          const fromCep = itemsData[0]?.shipping_from_cep || finalSettings.default_shipping_from_cep || '';
+          const cleanCep = v => String(v || '').replace(/\D/g, '');
           const toCep = buyerProfile?.cep || '';
-          // Peso padrão: 0,15kg por mídia (CD). Itens com peso próprio prevalecem.
-          const weightKg = itemsData.reduce(
-            (sum, i) => sum + (Number(i.shipping_weight_kg) || 0.15),
-            0
-          ) || 0.15;
-          const itemPriceForShipping = itemsData.reduce(
-            (sum, i) => sum + Number(i.price || 0),
-            0
-          );
 
-          const { data: shippingData, error: shippingError } = await supabase.functions.invoke('calculate-shipping', {
-            body: {
-              fromCep,
-              toCep,
-              weightKg,
-              itemPrice: itemPriceForShipping,
-            },
-          });
-
-          if (shippingError) throw shippingError;
-
-          if (shippingData?.data?.cost != null) {
-            setShippingCost(Number(shippingData.data.cost));
-            setShippingDays(shippingData.data.estimatedDays);
-            setShippingError(null);
-          } else {
-            const msg = shippingData?.error || 'Não foi possível calcular o frete para este CEP';
-            setShippingError(msg);
-            toast.error('Frete indisponível', { description: msg });
+          if (cleanCep(toCep).length !== 8) {
+            throw new Error('Seu CEP de entrega não está cadastrado. Atualize seu perfil antes de comprar.');
           }
-        } catch (shippingErr) {
-          // A Edge Function responde 400 para CEP inválido; o client transforma
-          // em FunctionsHttpError. Extrai a mensagem real do corpo da resposta.
-          let msg = shippingErr.message || 'Erro ao calcular frete';
-          try {
-            const ctx = shippingErr.context;
-            if (ctx && typeof ctx.json === 'function') {
-              const body = await ctx.json();
-              if (body?.error) msg = body.error;
+
+          const grupos = new Map();
+          for (const item of itemsData) {
+            const sellerId = item.seller_id;
+            const seller = sellersMap[sellerId];
+            // Prioridade: CEP definido no item; depois o CEP cadastrado no perfil do vendedor.
+            const sellerCep = item.shipping_from_cep || seller?.cep || '';
+            if (cleanCep(sellerCep).length !== 8) {
+              throw new Error(
+                `Vendedor ${seller?.full_name || sellerId} sem CEP de origem cadastrado. ` +
+                'O frete não pode ser calculado até que ele atualize o cadastro.'
+              );
             }
-          } catch { /* mantém mensagem genérica */ }
-          setShippingError(msg);
-          toast.error('Frete indisponível', { description: msg });
+            if (!grupos.has(sellerId)) {
+              grupos.set(sellerId, {
+                sellerId,
+                sellerName: seller?.full_name || 'Vendedor',
+                fromCep: sellerCep,
+                itens: [],
+              });
+            }
+            grupos.get(sellerId).itens.push(item);
+          }
+
+          const porSeller = {};
+          const porItem = {};
+          let total = 0;
+          let maiorPrazo = 0;
+
+          for (const grupo of grupos.values()) {
+            const weightKg = grupo.itens.reduce(
+              (s, i) => s + (Number(i.shipping_weight_kg) || 0.15), 0
+            ) || 0.15;
+            const valorItens = grupo.itens.reduce((s, i) => s + Number(i.price || 0), 0);
+
+            const { data: shippingData, error: shippingError } = await supabase.functions.invoke('calculate-shipping', {
+              body: {
+                fromCep: grupo.fromCep,
+                toCep,
+                weightKg,
+                itemPrice: valorItens,
+              },
+            });
+
+            if (shippingError) {
+              let msg = shippingError.message || 'Erro ao calcular frete';
+              try {
+                const body = await shippingError.context?.json?.();
+                if (body?.error) msg = body.error;
+              } catch { /* mantém mensagem genérica */ }
+              throw new Error(msg);
+            }
+            if (shippingData?.data?.cost == null) {
+              throw new Error(shippingData?.error || 'Não foi possível calcular o frete');
+            }
+
+            const custo = Number(shippingData.data.cost);
+            total += custo;
+            maiorPrazo = Math.max(maiorPrazo, Number(shippingData.data.estimatedDays) || 0);
+            porSeller[grupo.sellerId] = {
+              cost: custo,
+              days: shippingData.data.estimatedDays,
+              fromCep: grupo.fromCep,
+              sellerName: grupo.sellerName,
+              itemIds: grupo.itens.map(i => i.id),
+            };
+            // Rateio dentro do vendedor: a soma das transações = total pago.
+            const parte = Number((custo / grupo.itens.length).toFixed(2));
+            grupo.itens.forEach(i => { porItem[i.id] = parte; });
+          }
+
+          setShippingBySeller(porSeller);
+          setShippingByItem(porItem);
+          setShippingCost(Number(total.toFixed(2)));
+          setShippingDays(maiorPrazo || null);
+          setShippingError(null);
+        } catch (shippingErr) {
+          setShippingError(shippingErr.message || 'Erro ao calcular frete');
+          toast.error('Frete indisponível', { description: shippingErr.message });
         }
 
         // Métodos de pagamento disponíveis (cartão de crédito é via Mercado Pago)
@@ -337,7 +383,9 @@ const handlePaymentSuccess = async (paymentData) => {
         const itemPrice = parseFloat(item.price);
         const itemPlatformFee = settings ? parseFloat((itemPrice * settings.sale_fee_pct / 100).toFixed(2)) : 0;
         const itemProcessingFee = settings?.processing_fee_fixed || 2.0;
-        const itemShipping = shippingCost; // frete calculado pelo CEP do destinatário
+        // Rateio do frete calculado para o vendedor deste item (evita duplicar
+        // o total do frete quando há vários itens no carrinho).
+        const itemShipping = shippingByItem[item.id] ?? 0;
         const itemTotal = itemPrice + itemPlatformFee + itemProcessingFee + itemShipping;
         
         let transactionId = null;
@@ -704,10 +752,24 @@ const handlePaymentSuccess = async (paymentData) => {
                   </span>
                 </div>
 
+                {!shippingError && Object.keys(shippingBySeller).length > 1 && (
+                  <div className="rounded-xl border border-white/5 bg-white/[0.02] px-4 py-3 space-y-2">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-gold-premium/60">
+                      Frete por vendedor (CEP de origem → seu CEP)
+                    </p>
+                    {Object.values(shippingBySeller).map(g => (
+                      <div key={`${g.fromCep}-${g.sellerName}`} className="flex justify-between items-center gap-2 text-[10px] text-white/60">
+                        <span className="truncate">{g.sellerName} · {g.fromCep}</span>
+                        <span className="text-white/80 font-bold shrink-0">{formatCurrency(g.cost, currency)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {shippingError && (
                   <div className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-xs text-danger leading-relaxed">
-                    <strong className="block uppercase tracking-widest mb-1">CEP inválido ou fora da área de entrega</strong>
-                    {shippingError}. Atualize seu CEP no perfil para continuar.
+                    <strong className="block uppercase tracking-widest mb-1">Frete não disponível</strong>
+                    {shippingError}
                   </div>
                 )}
 
@@ -758,6 +820,9 @@ const handlePaymentSuccess = async (paymentData) => {
                         processingFee,
                         shippingCost,
                         shippingDays,
+                        shippingBySeller,
+                        shippingByItem,
+                        buyerCep,
                         totalAmount: totalBuyer,
                         transactionId: `TRX-${user.id}-${Date.now()}`,
                         currency

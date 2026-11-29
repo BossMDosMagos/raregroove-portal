@@ -35,6 +35,7 @@ export default function PaymentSuccess() {
   const returnPlatformFee = parseFloat(searchParams.get('platform_fee') || '0');
   const returnProcessingFee = parseFloat(searchParams.get('processing_fee') || '0');
   const returnTotalAmount = parseFloat(searchParams.get('total_amount') || '0');
+  const returnShippingCost = parseFloat(searchParams.get('shipping_cost') || '0');
 
   const currentPath = window.location.pathname;
   const isPending = currentPath.includes('/pending') || paymentStatus === 'pending' || paymentStatus === 'in_process' || paymentStatus === 'waiting_approval';
@@ -238,7 +239,7 @@ export default function PaymentSuccess() {
               sellerId: returnSellerId,
               itemId: returnItemId,
               itemPrice: returnItemPrice,
-              shippingCost: 0,
+              shippingCost: returnShippingCost,
               insuranceCost: 0,
               platformFee: returnPlatformFee,
               processingFee: returnProcessingFee,

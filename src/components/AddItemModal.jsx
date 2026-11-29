@@ -46,9 +46,21 @@ export default function AddItemModal({ isOpen, onClose, onRefresh, itemToEdit })
   const [showPriceBreakdown, setShowPriceBreakdown] = useState(false);
   const [conditionOpen, setConditionOpen] = useState(false);
   const priceInputRef = useRef(null);
+  const [sellerCep, setSellerCep] = useState(null);
 
   useEffect(() => {
     getExchangeRates().then(setExchangeRates);
+    // Origem do frete = CEP do vendedor; avisa se ele não estiver cadastrado.
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('cep')
+        .eq('id', user.id)
+        .maybeSingle();
+      setSellerCep(String(profile?.cep || '').replace(/\D/g, '').length === 8 ? profile.cep : null);
+    })();
   }, []);
 
   // Fecha o dropdown de condição ao clicar fora dele.
@@ -459,6 +471,13 @@ export default function AddItemModal({ isOpen, onClose, onRefresh, itemToEdit })
                   </div>
                 )}
               </div>
+              {sellerCep === null && (
+                <div className="col-span-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[10px] text-amber-200 leading-relaxed">
+                  <strong className="block uppercase tracking-widest mb-1">CEP de origem não cadastrado</strong>
+                  Cadastre seu CEP no perfil para que o frete dos seus itens possa ser calculado no checkout.
+                </div>
+              )}
+
               {/* Tipo de mídia — usado para separar DVDs Musicais no catálogo */}
               <div className="col-span-2">
                 <label className="text-[10px] text-white/40 uppercase font-bold tracking-widest ml-1">Tipo de Mídia</label>
