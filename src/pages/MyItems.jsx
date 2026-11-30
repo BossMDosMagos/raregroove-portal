@@ -30,7 +30,28 @@ export default function MyItems() {
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      const filtered = (data || []).filter(item => {
+
+      // Reservas cujo prazo já venceu não são negociação: limpa o status fantasma.
+      const agora = Date.now();
+      const expirados = (data || []).filter(i =>
+        i.status === 'reservado' &&
+        i.reserved_until &&
+        new Date(i.reserved_until).getTime() < agora
+      );
+      if (expirados.length) {
+        await supabase
+          .from('items')
+          .update({ status: 'disponivel', reserved_by: null, reserved_until: null })
+          .in('id', expirados.map(i => i.id));
+      }
+      const idsExpirados = new Set(expirados.map(i => i.id));
+      const limpos = (data || []).map(i =>
+        idsExpirados.has(i.id)
+          ? { ...i, status: 'disponivel', reserved_by: null, reserved_until: null }
+          : i
+      );
+
+      const filtered = limpos.filter(item => {
         if (item.metadata?.source === 'catalog') return true;
         if (item.metadata?.source === 'grooveflix') return false;
         if (item.metadata?.grooveflix?.isAlbum === true) return false;
@@ -185,7 +206,7 @@ export default function MyItems() {
                   <img src={item.image_url} alt={item.title} loading="lazy" className="w-full h-full object-cover" />
                   
                   {/* Badge de Status - Sobre a imagem */}
-                  {item.status === 'reservado' && (
+                  {(item.status === 'reservado' && !item.reserved_until) || (item.status === 'reservado' && item.reserved_until && new Date(item.reserved_until).getTime() > Date.now()) ? (
                     <div className="absolute inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center">
                       <div className="bg-yellow-500/20 border-2 border-yellow-500 px-4 py-2 rounded-xl">
                         <p className="text-yellow-400 font-black text-sm uppercase tracking-wider">{t('myItems.status.negotiation')}</p>
