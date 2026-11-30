@@ -113,23 +113,23 @@ export const ItemCard = ({ item, onPlay, portraitFrame = false }) => {
           )}
         </div>
 
-        {/* Genre Badge */}
-        {item.genre && (
-          <div className="absolute top-3 left-3 z-20">
-            <span className="px-2 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider bg-gold-premium/20 border border-gold-premium/30 text-gold-premium backdrop-blur-md">
+        {/* Tags de gênero e formato — alto contraste garantido em qualquer capa */}
+        <div className="absolute top-3 left-3 z-20 flex flex-col items-start gap-1.5">
+          {item.genre && (
+            <span
+              title={item.genre}
+              className="inline-block max-w-[200px] truncate px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider bg-black/90 text-gold-light ring-2 ring-white/90 shadow-[0_2px_12px_rgba(0,0,0,0.9)] backdrop-blur-md"
+            >
               {item.genre}
             </span>
-          </div>
-        )}
+          )}
 
-        {/* Badge de DVD Musical */}
-        {String(item?.metadata?.mediaType || '').toUpperCase() === 'DVD' && (
-          <div className="absolute top-12 left-3 z-20">
-            <span className="px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider bg-sky-500/20 border border-sky-400/40 text-sky-300 backdrop-blur-md">
+          {String(item?.metadata?.mediaType || '').toUpperCase() === 'DVD' && (
+            <span className="inline-block px-2.5 py-1 rounded-md text-[9px] font-black uppercase tracking-wider bg-black/90 text-sky-300 ring-2 ring-white/90 shadow-[0_2px_12px_rgba(0,0,0,0.9)] backdrop-blur-md">
               DVD Musical
             </span>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Barcode Diamond Badge */}
         {(item.barcode || item.metadata?.grooveflix?.barcode) && (
