@@ -206,7 +206,7 @@ export default function MyItems() {
                   <img src={item.image_url} alt={item.title} loading="lazy" className="w-full h-full object-cover" />
                   
                   {/* Badge de Status - Sobre a imagem */}
-                  {(item.status === 'reservado' && !item.reserved_until) || (item.status === 'reservado' && item.reserved_until && new Date(item.reserved_until).getTime() > Date.now()) ? (
+                  {(item.status === 'reservado' && (!item.reserved_until || new Date(item.reserved_until).getTime() > Date.now())) && (
                     <div className="absolute inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center">
                       <div className="bg-yellow-500/20 border-2 border-yellow-500 px-4 py-2 rounded-xl">
                         <p className="text-yellow-400 font-black text-sm uppercase tracking-wider">{t('myItems.status.negotiation')}</p>
