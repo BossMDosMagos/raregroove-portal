@@ -147,7 +147,7 @@ function PayPalPaymentForm({ amount, selectedGateway, metadata, onSuccess, onErr
  * COMPONENTE DE PAGAMENTO REAL - MERCADO PAGO (Payment Brick)
  * Com tratamento de erros robusto e mecanismo de recovery
  */
-function MercadoPagoPaymentForm({ amount, selectedGateway, metadata, onSuccess, onError, currency = 'BRL' }) {
+function MercadoPagoPaymentForm({ amount, selectedGateway, metadata, onSuccess, onError, currency = 'BRL', digital = false, externalReference }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -156,15 +156,20 @@ function MercadoPagoPaymentForm({ amount, selectedGateway, metadata, onSuccess, 
     setError(null);
     
     try {
-      const transactionId = `RG${Date.now()}`;
+      // Modo digital (masters): referência MASTER-{purchaseId} e function isolada.
+      // Padrão do marketplace permanece RG{Date.now()} / mp-create-preference.
+      const transactionId = externalReference || `RG${Date.now()}`;
+      const preferenceFunction = digital ? 'mp-create-master-preference' : 'mp-create-preference';
       
-      const { data, error: fnError } = await supabase.functions.invoke('mp-create-preference', {
+      const { data, error: fnError } = await supabase.functions.invoke(preferenceFunction, {
         body: {
           items: [{ title: metadata.itemTitle || 'Compra RareGroove', quantity: 1, unit_price: amount, currency_id: 'BRL' }],
           payer: { email: metadata.buyerEmail, name: metadata.buyerName || 'Comprador' },
           external_reference: transactionId,
           auto_return: 'approved',
-          metadata: { ...metadata, transactionId }
+          metadata: digital
+            ? { ...metadata, transactionId, kind: 'master' }
+            : { ...metadata, transactionId }
         }
       });
 
@@ -733,7 +738,7 @@ function PixPortalPaymentForm({ amount, selectedGateway, metadata, onSuccess, on
 /**
  * ORQUESTRADOR DE PAGAMENTO
  */
-export default function PaymentGateway({ amount, selectedGateway, metadata, onSuccess, onError, currency = 'BRL' }) {
+export default function PaymentGateway({ amount, selectedGateway, metadata, onSuccess, onError, currency = 'BRL', digital = false, externalReference }) {
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -803,6 +808,8 @@ export default function PaymentGateway({ amount, selectedGateway, metadata, onSu
           onSuccess={onSuccess}
           onError={onError}
           currency={currency}
+          digital={digital}
+          externalReference={externalReference}
         />
       )}
 

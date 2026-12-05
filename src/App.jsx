@@ -62,6 +62,12 @@ const DisputeDetail = lazy(() => import('./pages/DisputeDetail'));
 const Grooveflix = lazy(() => import('./pages/Grooveflix'));
 const Plans = lazy(() => import('./pages/Plans'));
 
+// Módulo isolado de Masters (Gravações Master Únicas)
+const MastersVitrine = lazy(() => import('./masters/MastersVitrine'));
+const MasterDetail = lazy(() => import('./masters/MasterDetail'));
+const MasterCheckout = lazy(() => import('./masters/MasterCheckout'));
+const MasterPurchase = lazy(() => import('./masters/MasterPurchase'));
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -549,6 +555,14 @@ export default function App() {
                 : <Navigate to="/login" />
             }
           />
+
+          {/* ============================================================
+              MASTERS — módulo isolado (vitrine pública, compra protegida)
+              ============================================================ */}
+          <Route path="/masters" element={<MastersVitrine />} />
+          <Route path="/masters/checkout/:id" element={<ProtectedRoute isAuthenticated={!!session}><MasterCheckout /></ProtectedRoute>} />
+          <Route path="/masters/purchase/:paymentId" element={<ProtectedRoute isAuthenticated={!!session}><MasterPurchase /></ProtectedRoute>} />
+          <Route path="/masters/:id" element={<MasterDetail />} />
 
           {/* Rota 404 - Catch All */}
           <Route path="*" element={<NotFound />} />
