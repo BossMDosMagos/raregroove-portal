@@ -186,7 +186,6 @@ export default function Navbar() {
   const navLinks = [
     { label: t('nav.explore'), path: '/catalogo' },
     { label: t('nav.grooveflix'), path: '/grooveflix' },
-    { label: 'MASTERS', path: '/masters' },
     { label: t('nav.plans'), path: '/plans' },
     { label: t('nav.myItems'), path: '/meu-acervo' },
   ];

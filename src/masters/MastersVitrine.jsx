@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Crown, Disc3, Headphones, Music2, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import MastersHeader from './MastersHeader';
 import { formatCurrency, formatDuration } from './utils';
 
 function Cover({ track }) {
@@ -31,16 +30,6 @@ export default function MastersVitrine() {
   const [tracks, setTracks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [isLogged, setIsLogged] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (active) setIsLogged(Boolean(user));
-    })();
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -60,9 +49,7 @@ export default function MastersVitrine() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#0A0E17] text-white pt-16">
-      <MastersHeader showLogin={!isLogged} />
-
+    <div className="bg-[#0A0E17] text-white">
       <main className="relative max-w-[1600px] mx-auto px-4 md:px-8 pb-24">
         {/* Glows dourados */}
         <div className="pointer-events-none absolute -top-20 left-1/4 w-[420px] h-[420px] rounded-full bg-gold-premium/10 blur-[140px]" />

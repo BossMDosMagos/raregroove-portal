@@ -3,7 +3,6 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Calendar, Check, Disc3, Headphones, Music2, Play, ShieldCheck, Tag } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
-import MastersHeader from './MastersHeader';
 import { formatCurrency, formatDuration, modalidadeLabel } from './utils';
 
 export default function MasterDetail() {
@@ -93,8 +92,7 @@ export default function MasterDetail() {
 
   if (!track) {
     return (
-      <div className="min-h-screen bg-[#0A0E17] text-white pt-16">
-        <MastersHeader showLogin={!isLogged} />
+      <div className="bg-[#0A0E17] text-white">
         <div className="max-w-2xl mx-auto px-4 py-24 text-center">
           <Disc3 size={44} className="mx-auto text-gold-premium/50 mb-4" />
           <h1 className="text-2xl font-black uppercase tracking-wide">Master não encontrada</h1>
@@ -110,9 +108,7 @@ export default function MasterDetail() {
   const sold = track.status === 'vendido';
 
   return (
-    <div className="min-h-screen bg-[#0A0E17] text-white pt-16">
-      <MastersHeader showLogin={!isLogged} />
-
+    <div className="bg-[#0A0E17] text-white">
       <main className="relative max-w-[1600px] mx-auto px-4 md:px-8 pb-24">
         <div className="pointer-events-none absolute top-10 left-1/3 w-[420px] h-[420px] rounded-full bg-gold-premium/10 blur-[150px]" />
 

@@ -99,7 +99,7 @@ export default function MasterCheckout() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0A0E17] text-white pt-28 pb-24">
+    <div className="bg-[#0A0E17] text-white pt-12 pb-24">
       <main className="max-w-5xl mx-auto px-4 md:px-8">
         <button
           onClick={() => navigate(`/masters/${track.id}`)}

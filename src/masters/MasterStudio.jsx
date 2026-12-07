@@ -1,0 +1,593 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  ArrowLeft, CheckCircle2, Disc3, FileAudio, FileText, Image as ImageIcon,
+  Loader2, Save, Trash2, UploadCloud,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { supabase } from '../lib/supabase';
+import { formatCurrency, modalidadeLabel } from './utils';
+
+/**
+ * Área real de cadastro e upload do MasterOn Studio.
+ *
+ * Dados gravados em tabelas existentes:
+ *  - master_tracks  (capa é URL pública; demais campos são colunas reais)
+ *  - master_assets  (b2_key aponta para o bucket privado de masters)
+ *
+ * Upload de capa: bucket público items-images (usado pelo marketplace).
+ * Upload de arquivos: Edge Function master-upload-url + envio direto ao B2,
+ * no mesmo padrão de duas etapas do GrooveflixUploader.
+ */
+const ASSET_FIELDS = [
+  {
+    kind: 'master_wav', label: 'Áudio principal (WAV / MP3)',
+    hint: 'Arquivo master de alta fidelidade entregue ao comprador.',
+    accept: '.wav,.mp3,.flac,.ogg,.m4a,audio/*', icon: FileAudio,
+  },
+  {
+    kind: 'instrumental', label: 'Instrumental',
+    hint: 'Versão sem voz, quando houver.',
+    accept: '.wav,.mp3,.flac,.ogg,.m4a,audio/*', icon: FileAudio,
+  },
+  {
+    kind: 'preview_mp3', label: 'Prévia audível (MP3)',
+    hint: 'Trecho curto tocado na vitrine. Não é entregue no pacote pago.',
+    accept: '.mp3,audio/mpeg', icon: FileAudio,
+  },
+  {
+    kind: 'letra_pdf', label: 'Letra / ficha técnica (PDF)',
+    hint: 'Letra, créditos e dados técnicos da gravação.',
+    accept: '.pdf,application/pdf', icon: FileText,
+  },
+  {
+    kind: 'certificado', label: 'Certificado / termo de licenciamento (PDF)',
+    hint: 'Documento de autoria ou termo da licença escolhida.',
+    accept: '.pdf,application/pdf', icon: FileText,
+  },
+];
+
+const EMPTY_FORM = {
+  title: '', artista: '', genero: '', ano: '', duracao: '',
+  preco_licenca: '', preco_exclusiva: '',
+};
+
+const toastStyle = {
+  style: { background: '#050505', border: '1px solid #D4AF37', color: '#FFF' },
+};
+
+function fileSize(bytes) {
+  if (!Number.isFinite(bytes)) return '';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export default function MasterStudio() {
+  const { id: editId } = useParams();
+  const navigate = useNavigate();
+
+  const [user, setUser] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [files, setFiles] = useState({});
+  const [coverFile, setCoverFile] = useState(null);
+  const [coverPreview, setCoverPreview] = useState(null);
+  const [trackId, setTrackId] = useState(editId || null);
+  const [assets, setAssets] = useState([]);
+  const [currentCapa, setCurrentCapa] = useState('');
+  const [myTracks, setMyTracks] = useState([]);
+  const [terms, setTerms] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const { data: { user: current } } = await supabase.auth.getUser();
+      if (!active) return;
+      setUser(current);
+      if (!current) { setLoading(false); return; }
+
+      const [tracksRes, termsRes] = await Promise.all([
+        supabase.from('master_tracks')
+          .select('id, title, status, capa, preco_licenca, preco_exclusiva, created_at')
+          .eq('owner_id', current.id)
+          .order('created_at', { ascending: false }),
+        supabase.from('master_license_terms').select('modalidade, versao, texto').order('modalidade'),
+      ]);
+      if (!active) return;
+      setMyTracks(tracksRes.data || []);
+      setTerms(termsRes.data || []);
+      setLoading(false);
+    })();
+    return () => { active = false; };
+  }, []);
+
+  // Edição: carrega a obra e os assets do próprio dono (RLS garante).
+  useEffect(() => {
+    if (!editId || !user) return;
+    let active = true;
+    (async () => {
+      setLoading(true);
+      const [trackRes, assetsRes] = await Promise.all([
+        supabase.from('master_tracks').select('*').eq('id', editId).maybeSingle(),
+        supabase.from('master_assets').select('kind, b2_key, checksum').eq('track_id', editId),
+      ]);
+      if (!active) return;
+      const track = trackRes.data;
+      if (track) {
+        setForm({
+          title: track.title || '', artista: track.artista || '', genero: track.genero || '',
+          ano: track.ano == null ? '' : String(track.ano), duracao: track.duracao || '',
+          preco_licenca: String(track.preco_licenca ?? ''),
+          preco_exclusiva: String(track.preco_exclusiva ?? ''),
+        });
+        setTrackId(track.id);
+        setCurrentCapa(track.capa || '');
+      }
+      setAssets(assetsRes.data || []);
+      setLoading(false);
+    })();
+    return () => { active = false; };
+  }, [editId, user]);
+
+  // Limpa o preview de objeto quando a capa troca.
+  useEffect(() => () => {
+    if (coverPreview) URL.revokeObjectURL(coverPreview);
+  }, [coverPreview]);
+
+  const handleField = (e) => {
+    const { name, value } = e.target;
+    setForm((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleFile = (kind, e) => {
+    const file = e.target.files?.[0] || null;
+    setFiles((prev) => ({ ...prev, [kind]: file }));
+    setSaved(false);
+  };
+
+  const handleCover = (e) => {
+    const file = e.target.files?.[0] || null;
+    if (coverPreview) URL.revokeObjectURL(coverPreview);
+    setCoverFile(file);
+    setCoverPreview(file ? URL.createObjectURL(file) : null);
+    setSaved(false);
+  };
+
+  /** Envia direto ao B2 usando URL + token da Edge Function (2 etapas). */
+  const uploadToB2 = useCallback(async (file, track, kind, onProgress) => {
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://hlfirfukbrisfpebaaur.supabase.co';
+    const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    if (!token) throw new Error('Sessão expirada. Entre novamente.');
+
+    const response = await fetch(`${supabaseUrl}/functions/v1/master-upload-url`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+        'apikey': supabaseAnonKey,
+      },
+      body: JSON.stringify({ track_id: track, kind, filename: file.name }),
+    });
+    const info = await response.json();
+    if (!response.ok) throw new Error(info.error || `Erro ${response.status}`);
+
+    await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', info.uploadUrl, true);
+      xhr.setRequestHeader('Authorization', info.uploadAuthToken);
+      xhr.setRequestHeader('X-Bz-File-Name', encodeURIComponent(info.b2_key));
+      xhr.setRequestHeader('Content-Type', file.type || 'b2/x-auto');
+      xhr.setRequestHeader('X-Bz-Content-Sha1', 'do_not_verify');
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && onProgress) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status === 200) resolve();
+        else reject(new Error(`Falha no upload (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('Erro de rede no upload'));
+      xhr.send(file);
+    });
+
+    return info.b2_key;
+  }, []);
+
+  const refreshMyTracks = useCallback(async (uid) => {
+    const { data } = await supabase.from('master_tracks')
+      .select('id, title, status, capa, preco_licenca, preco_exclusiva, created_at')
+      .eq('owner_id', uid)
+      .order('created_at', { ascending: false });
+    setMyTracks(data || []);
+  }, []);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!user) return;
+
+    const titulo = form.title.trim();
+    const artista = form.artista.trim();
+    const licenca = Number(form.preco_licenca);
+    const exclusiva = Number(form.preco_exclusiva);
+    if (!titulo || !artista) {
+      toast.error('Informe título e artista/crédito da obra.', toastStyle);
+      return;
+    }
+    if (!(licenca > 0) || !(exclusiva > 0)) {
+      toast.error('Informe valores válidos para as duas modalidades.', toastStyle);
+      return;
+    }
+
+    const hasMasterAsset = ASSET_FIELDS.some(f => f.kind === 'master_wav' && (files[f.kind] || assets.some(a => a.kind === f.kind)));
+    if (!hasMasterAsset) {
+      toast.error('Envie o áudio principal da master.', toastStyle);
+      return;
+    }
+
+    setSaving(true);
+    setSaved(false);
+    try {
+      const payload = {
+        title: titulo,
+        artista,
+        genero: form.genero.trim() || null,
+        ano: form.ano ? Number(form.ano) : null,
+        duracao: form.duracao.trim() || null,
+        preco_licenca: licenca,
+        preco_exclusiva: exclusiva,
+      };
+
+      let currentId = trackId;
+      if (currentId) {
+        const { error } = await supabase.from('master_tracks').update(payload).eq('id', currentId);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase.from('master_tracks')
+          .insert({ ...payload, owner_id: user.id, status: 'disponivel' })
+          .select('id')
+          .single();
+        if (error) throw error;
+        currentId = data.id;
+        setTrackId(currentId);
+      }
+
+      // Capa → bucket público já existente no projeto.
+      let capaUrl = currentCapa;
+      if (coverFile) {
+        const ext = (coverFile.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        const path = `${user.id}/masters/${currentId}/capa.${ext || 'jpg'}`;
+        const { error: uploadError } = await supabase.storage
+          .from('items-images')
+          .upload(path, coverFile, { upsert: true, contentType: coverFile.type });
+        if (uploadError) throw uploadError;
+        const { data: publicData } = supabase.storage.from('items-images').getPublicUrl(path);
+        capaUrl = publicData?.publicUrl || '';
+        const { error: capaError } = await supabase.from('master_tracks')
+          .update({ capa: capaUrl }).eq('id', currentId);
+        if (capaError) throw capaError;
+        setCurrentCapa(capaUrl);
+      }
+
+      // Arquivos → B2 privado + registro real em master_assets.
+      for (const field of ASSET_FIELDS) {
+        const file = files[field.kind];
+        if (!file) continue;
+        setUploadProgress({ kind: field.kind, percent: 0 });
+        const b2Key = await uploadToB2(file, currentId, field.kind, (percent) =>
+          setUploadProgress({ kind: field.kind, percent })
+        );
+        const { error: assetError } = await supabase.from('master_assets').upsert(
+          { track_id: currentId, kind: field.kind, b2_key: b2Key, checksum: null },
+          { onConflict: 'track_id,kind' }
+        );
+        if (assetError) throw assetError;
+      }
+      setUploadProgress(null);
+
+      const { data: freshAssets } = await supabase.from('master_assets')
+        .select('kind, b2_key, checksum').eq('track_id', currentId);
+      setAssets(freshAssets || []);
+      setFiles({});
+      await refreshMyTracks(user.id);
+      setSaved(true);
+      toast.success('Master salva e publicada na vitrine.', toastStyle);
+      if (!editId) navigate(`/masters/studio/${currentId}`, { replace: true });
+    } catch (err) {
+      setUploadProgress(null);
+      toast.error('Não foi possível salvar a master.', {
+        description: err?.message,
+        style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeAsset = async (kind) => {
+    if (!trackId) return;
+    const { error } = await supabase.from('master_assets')
+      .delete().eq('track_id', trackId).eq('kind', kind);
+    if (error) {
+      toast.error('Não foi remover o arquivo.', { description: error.message, ...toastStyle });
+      return;
+    }
+    setAssets((prev) => prev.filter((a) => a.kind !== kind));
+    toast.success('Arquivo removido do pacote.', toastStyle);
+  };
+
+  const removeTrack = async (targetId) => {
+    if (!window.confirm('Excluir esta master e todos os seus arquivos do catálogo?')) return;
+    const { error } = await supabase.from('master_tracks').delete().eq('id', targetId);
+    if (error) {
+      toast.error('Não foi possível excluir.', {
+        description: error.message.includes('foreign key')
+          ? 'Esta obra já possui vendas registradas e não pode ser excluída.'
+          : error.message,
+        ...toastStyle,
+      });
+      return;
+    }
+    if (targetId === trackId) {
+      navigate('/masters/studio', { replace: true });
+      setTrackId(null);
+      setForm(EMPTY_FORM);
+      setAssets([]);
+      setCurrentCapa('');
+    }
+    await refreshMyTracks(user.id);
+    toast.success('Master excluída.', toastStyle);
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center">
+        <Loader2 className="animate-spin text-gold-premium" size={34} />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-24 text-center">
+        <Disc3 size={40} className="mx-auto text-gold-premium/50 mb-4" />
+        <h1 className="text-2xl font-black uppercase">Estúdio restrito</h1>
+        <p className="text-sm text-white/45 mt-2">Entre na sua conta para cadastrar masters.</p>
+        <Link to="/login?redirect=/masters/studio" className="inline-block mt-6 text-xs uppercase tracking-widest text-gold-premium underline">
+          Entrar
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <main className="relative max-w-[1600px] mx-auto px-4 md:px-8 py-12 pb-24">
+      <div className="pointer-events-none absolute top-0 right-1/4 w-[360px] h-[360px] rounded-full bg-gold-premium/[0.07] blur-[130px]" />
+
+      <div className="relative flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-[10px] uppercase tracking-[0.35em] text-gold-premium/70">MasterOn Studio</p>
+          <h1 className="mt-2 text-3xl md:text-5xl font-black uppercase tracking-tight">
+            {editId ? 'Editar master' : 'Cadastrar master'}
+          </h1>
+          <p className="mt-3 text-sm text-white/45 max-w-2xl">
+            Preencha os dados e envie os arquivos. A obra aparece na vitrine assim que é salva.
+          </p>
+        </div>
+        <Link to="/masters" className="flex items-center gap-2 text-xs uppercase tracking-widest text-white/45 hover:text-gold-premium">
+          <ArrowLeft size={14} /> Ver vitrine
+        </Link>
+      </div>
+
+      <form onSubmit={handleSubmit} className="relative mt-10 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* DADOS DA OBRA */}
+        <section className="lg:col-span-7 space-y-5">
+          <div className="glass-card rounded-2xl border border-gold-premium/15 p-5 md:p-7">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5">
+              1. Informações da master
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Título da obra" required>
+                <input name="title" value={form.title} onChange={handleField} placeholder="Ex.: Neon Rain" className={inputClass} />
+              </Field>
+              <Field label="Artista / crédito" required>
+                <input name="artista" value={form.artista} onChange={handleField} placeholder="Ex.: MasterOn Studio" className={inputClass} />
+              </Field>
+              <Field label="Gênero">
+                <input name="genero" value={form.genero} onChange={handleField} placeholder="Ex.: Synthwave" className={inputClass} />
+              </Field>
+              <Field label="Ano">
+                <input name="ano" type="number" min="1900" max="2100" value={form.ano} onChange={handleField} placeholder="2026" className={inputClass} />
+              </Field>
+              <Field label="Duração">
+                <input name="duracao" value={form.duracao} onChange={handleField} placeholder="03:42" className={inputClass} />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Licença (R$)" required>
+                  <input name="preco_licenca" type="number" min="0" step="0.01" value={form.preco_licenca} onChange={handleField} placeholder="49.90" className={inputClass} />
+                </Field>
+                <Field label="Exclusiva (R$)" required>
+                  <input name="preco_exclusiva" type="number" min="0" step="0.01" value={form.preco_exclusiva} onChange={handleField} placeholder="890.00" className={inputClass} />
+                </Field>
+              </div>
+            </div>
+          </div>
+
+          {/* CAPA */}
+          <div className="glass-card rounded-2xl border border-white/10 p-5 md:p-7">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5 flex items-center gap-2">
+              <ImageIcon size={14} /> 2. Capa da master
+            </h2>
+            <div className="flex flex-col sm:flex-row gap-5 items-start">
+              <div className="w-32 h-32 shrink-0 rounded-xl overflow-hidden border border-gold-premium/20 bg-white/[0.03] flex items-center justify-center">
+                {coverPreview || currentCapa ? (
+                  <img src={coverPreview || currentCapa} alt="Capa" className="w-full h-full object-cover" />
+                ) : (
+                  <ImageIcon size={30} className="text-white/20" />
+                )}
+              </div>
+              <div className="flex-1 w-full">
+                <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-xl border border-gold-premium/30 bg-gold-premium/[0.05] text-xs font-bold uppercase tracking-widest text-gold-premium cursor-pointer hover:bg-gold-premium/10 transition-colors">
+                  <UploadCloud size={16} />
+                  {coverFile ? coverFile.name : 'Escolher imagem (JPG/PNG)'}
+                  <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleCover} className="hidden" />
+                </label>
+                <p className="mt-2 text-[11px] text-white/35">
+                  A capa é pública para exibição na vitrine. Os áudios e documentos ficam no bucket privado.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* ARQUIVOS */}
+          <div className="glass-card rounded-2xl border border-gold-premium/15 p-5 md:p-7">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5 flex items-center gap-2">
+              <UploadCloud size={14} /> 3. Arquivos do pacote
+            </h2>
+            <div className="space-y-3">
+              {ASSET_FIELDS.map((field) => {
+                const existing = assets.find((a) => a.kind === field.kind);
+                const selected = files[field.kind];
+                const Icon = field.icon;
+                return (
+                  <div key={field.kind} className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-9 h-9 rounded-lg bg-gold-premium/10 flex items-center justify-center text-gold-premium shrink-0">
+                          <Icon size={17} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold">{field.label}</p>
+                          <p className="text-[11px] text-white/35">{field.hint}</p>
+                        </div>
+                      </div>
+                      <label className="px-3 py-2 rounded-lg border border-gold-premium/30 text-[10px] font-bold uppercase tracking-widest text-gold-premium cursor-pointer hover:bg-gold-premium/10 transition-colors">
+                        {selected ? 'Trocar' : existing ? 'Substituir' : 'Enviar'}
+                        <input type="file" accept={field.accept} onChange={(e) => handleFile(field.kind, e)} className="hidden" />
+                      </label>
+                    </div>
+                    {(selected || existing) && (
+                      <div className="mt-3 flex items-center gap-3 text-[11px] text-white/45">
+                        <span className="truncate">
+                          {selected ? `${selected.name} (${fileSize(selected.size)})` : existing?.b2_key.split('/').pop()}
+                        </span>
+                        {existing && !selected && (
+                          <button type="button" onClick={() => removeAsset(field.kind)} className="text-red-400/70 hover:text-red-400 flex items-center gap-1">
+                            <Trash2 size={12} /> remover
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {uploadProgress?.kind === field.kind && (
+                      <div className="mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
+                        <div className="h-full bg-gold-premium transition-all" style={{ width: `${uploadProgress.percent}%` }} />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* RESUMO + AÇÕES + LISTA */}
+        <aside className="lg:col-span-5 space-y-5">
+          <div className="glass-card rounded-2xl border border-gold-premium/20 p-5 md:p-7 sticky top-20">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5">Resumo</h2>
+            <div className="space-y-2 text-xs text-white/50">
+              <div className="flex justify-between"><span>Obra</span><span className="text-white/85 truncate max-w-[60%]">{form.title || '—'}</span></div>
+              <div className="flex justify-between"><span>Crédito</span><span className="text-white/85 truncate max-w-[60%]">{form.artista || '—'}</span></div>
+              <div className="flex justify-between"><span>{modalidadeLabel('licenca')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_licenca || 0)}</span></div>
+              <div className="flex justify-between"><span>{modalidadeLabel('exclusiva')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_exclusiva || 0)}</span></div>
+              <div className="flex justify-between"><span>Arquivos no pacote</span><span className="text-white/85">{assets.length}/5</span></div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="mt-6 w-full py-4 rounded-xl bg-gold-premium text-[#0A0E17] text-xs font-black uppercase tracking-widest hover:bg-gold-light disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+            >
+              {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+              {saving ? 'Salvando...' : editId ? 'Salvar alterações' : 'Publicar master'}
+            </button>
+
+            {saved && (
+              <p className="mt-3 flex items-center gap-2 text-[11px] text-emerald-400">
+                <CheckCircle2 size={14} /> Salva e disponível na vitrine.
+              </p>
+            )}
+            {trackId && (
+              <Link to={`/masters/${trackId}`} className="mt-3 block text-center text-[10px] uppercase tracking-widest text-white/40 hover:text-gold-premium">
+                Ver página da master →
+              </Link>
+            )}
+          </div>
+
+          {/* TERMOS VIGENTES */}
+          {terms.length > 0 && (
+            <div className="glass-card rounded-2xl border border-white/10 p-5">
+              <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-3">Termos vigentes</h2>
+              <div className="space-y-2">
+                {terms.map((term) => (
+                  <p key={term.modalidade} className="text-[11px] text-white/40 leading-relaxed">
+                    <span className="text-white/70 font-bold">{modalidadeLabel(term.modalidade)} v{term.versao}:</span>{' '}
+                    {term.texto}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* OBRAS DO ESTÚDIO */}
+          <div className="glass-card rounded-2xl border border-white/10 p-5">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-4">
+              Minhas masters ({myTracks.length})
+            </h2>
+            {myTracks.length === 0 ? (
+              <p className="text-xs text-white/35">Nenhuma master cadastrada ainda.</p>
+            ) : (
+              <div className="space-y-2">
+                {myTracks.map((track) => (
+                  <div key={track.id} className="flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-2.5">
+                    <span className="w-9 h-9 rounded-md bg-gold-premium/10 flex items-center justify-center overflow-hidden shrink-0">
+                      {track.capa ? <img src={track.capa} alt="" className="w-full h-full object-cover" /> : <Disc3 size={15} className="text-gold-premium/60" />}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold truncate">{track.title}</p>
+                      <p className="text-[9px] uppercase tracking-widest text-white/35">{track.status}</p>
+                    </div>
+                    <button type="button" onClick={() => navigate(`/masters/studio/${track.id}`)} className="text-[10px] uppercase tracking-widest text-gold-premium hover:text-gold-light">
+                      editar
+                    </button>
+                    <button type="button" onClick={() => removeTrack(track.id)} className="text-red-400/70 hover:text-red-400" aria-label="Excluir master">
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
+      </form>
+    </main>
+  );
+}
+
+const inputClass =
+  'w-full px-3 py-2.5 rounded-lg border border-white/10 bg-white/[0.03] text-sm text-white placeholder:text-white/20 focus:border-gold-premium/50 outline-none transition-colors';
+
+function Field({ label, required, children }) {
+  return (
+    <label className="block">
+      <span className="block mb-1.5 text-[10px] uppercase tracking-widest text-white/45">
+        {label}{required && <span className="text-gold-premium"> *</span>}
+      </span>
+      {children}
+    </label>
+  );
+}

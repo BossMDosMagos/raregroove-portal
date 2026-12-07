@@ -142,7 +142,7 @@ export default function MasterPurchase() {
   const files = delivery?.files || [];
 
   return (
-    <div className="min-h-screen bg-[#0A0E17] text-white pt-28 pb-24">
+    <div className="bg-[#0A0E17] text-white pt-12 pb-24">
       <main className="max-w-4xl mx-auto px-4 md:px-8">
         <p className="text-[10px] uppercase tracking-[0.35em] text-gold-premium/70">Entrega digital</p>
         <h1 className="mt-2 text-3xl md:text-5xl font-black uppercase tracking-tight">
@@ -223,7 +223,7 @@ export default function MasterPurchase() {
                         <span className="block text-sm font-bold">{KIND_LABELS[file.kind] || file.kind}</span>
                         <span className="block text-[10px] text-white/35 truncate">{file.filename}</span>
                         {file.checksum && (
-                          <span className="block text-[9px] text-white/25 font-mono truncate mt-0.5">sha256: {file.checksum}</span>
+                          <span className="block text-[9px] text-white/25 font-mono truncate mt-0.5">sha1: {file.checksum}</span>
                         )}
                       </span>
                       <Download size={16} className="text-gold-premium/60 group-hover:text-gold-premium shrink-0" />

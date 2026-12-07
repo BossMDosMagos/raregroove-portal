@@ -1,5 +1,5 @@
 import React, { useEffect, useState, Suspense, lazy } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { HelmetProvider } from 'react-helmet-async';
 import { Toaster, toast } from 'sonner';
 import { supabase } from './lib/supabase';
@@ -62,11 +62,23 @@ const DisputeDetail = lazy(() => import('./pages/DisputeDetail'));
 const Grooveflix = lazy(() => import('./pages/Grooveflix'));
 const Plans = lazy(() => import('./pages/Plans'));
 
-// Módulo isolado de Masters (Gravações Master Únicas)
-const MastersVitrine = lazy(() => import('./masters/MastersVitrine'));
-const MasterDetail = lazy(() => import('./masters/MasterDetail'));
-const MasterCheckout = lazy(() => import('./masters/MasterCheckout'));
-const MasterPurchase = lazy(() => import('./masters/MasterPurchase'));
+// MasterOn Studio — aplicação isolada (rotas próprias, sem casca do marketplace)
+const MasterOnApp = lazy(() => import('./masters/MasterOnApp'));
+
+/**
+ * Casca do marketplace. Não é renderizada nas rotas do MasterOn Studio,
+ * que possui cabeçalho, layout e navegação próprios.
+ */
+function PortalChrome() {
+  const location = useLocation();
+  if (location.pathname.startsWith('/masters')) return null;
+  return (
+    <>
+      <Navbar />
+      <CartDrawer />
+    </>
+  );
+}
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -232,8 +244,7 @@ export default function App() {
               <Toaster position="top-center" expand={false} richColors theme="dark" />
               
               <div className="min-h-screen bg-[#050505] text-white">
-                <Navbar />
-                <CartDrawer />
+                <PortalChrome />
                 
                 <Suspense fallback={<LoadingFallback />}>
                   <Routes>
@@ -557,12 +568,11 @@ export default function App() {
           />
 
           {/* ============================================================
-              MASTERS — módulo isolado (vitrine pública, compra protegida)
+              MASTERON STUDIO — aplicação isolada (/subdomínio-ready).
+              Uma única entrada: a própria app gerencia suas sub-rotas,
+              seu cabeçalho e seu rodapé, sem Navbar/CartDrawer do portal.
               ============================================================ */}
-          <Route path="/masters" element={<MastersVitrine />} />
-          <Route path="/masters/checkout/:id" element={<ProtectedRoute isAuthenticated={!!session}><MasterCheckout /></ProtectedRoute>} />
-          <Route path="/masters/purchase/:paymentId" element={<ProtectedRoute isAuthenticated={!!session}><MasterPurchase /></ProtectedRoute>} />
-          <Route path="/masters/:id" element={<MasterDetail />} />
+          <Route path="/masters/*" element={<MasterOnApp />} />
 
           {/* Rota 404 - Catch All */}
           <Route path="*" element={<NotFound />} />
