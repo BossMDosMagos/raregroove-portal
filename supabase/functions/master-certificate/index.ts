@@ -292,7 +292,14 @@ serve(async (req) => {
     if (mode === 'issue') {
       // Chamada interna pelo webhook, autenticada com a service_role key.
       const auth = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-      if (auth !== SERVICE_ROLE_KEY) return json({ error: 'unauthorized' }, 401);
+      if (auth !== SERVICE_ROLE_KEY) {
+        // Admin do estúdio também pode reemitir (recuperação manual).
+        const { data: authData, error: authError } = await admin.auth.getUser(auth);
+        if (authError || !authData?.user) return json({ error: 'unauthorized' }, 401);
+        const { data: adm } = await admin.from('profiles')
+          .select('is_admin').eq('id', authData.user.id).maybeSingle();
+        if (!adm?.is_admin) return json({ error: 'forbidden' }, 403);
+      }
       const purchaseId = String(body?.purchase_id || '').trim();
       if (!/^[0-9a-f-]{36}$/i.test(purchaseId)) return json({ error: 'invalid_purchase_id' }, 400);
 
