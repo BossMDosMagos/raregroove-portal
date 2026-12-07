@@ -53,7 +53,7 @@ export default function MastersHeader({ isLogged = false }) {
 
           {!isLogged && (
             <Link
-              to="/login?redirect=/masters"
+              to="/login?redirect=/masters/studio"
               className="flex items-center gap-2 px-3 md:px-4 py-2 rounded-lg border border-gold-premium/40 bg-gold-premium/10 text-[10px] md:text-xs font-bold uppercase tracking-widest text-gold-premium hover:bg-gold-premium/20 transition-colors"
             >
               <LogIn size={14} />
