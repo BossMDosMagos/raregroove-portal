@@ -388,7 +388,7 @@ export default function MasterStudio() {
 
       <form onSubmit={handleSubmit} className="relative mt-10 grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* DADOS DA OBRA */}
-        <section className="lg:col-span-7 space-y-5">
+        <section className="lg:col-span-7 min-w-0 space-y-5">
           <div className="glass-card rounded-2xl border border-gold-premium/15 p-5 md:p-7">
             <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5">
               1. Informações da master
@@ -498,8 +498,10 @@ export default function MasterStudio() {
         </section>
 
         {/* RESUMO + AÇÕES + LISTA */}
-        <aside className="lg:col-span-5 space-y-5">
-          <div className="glass-card rounded-2xl border border-gold-premium/20 p-5 md:p-7 sticky top-20">
+        <aside className="lg:col-span-5 min-w-0 space-y-5">
+          {/* RESUMO em fluxo normal: nada de sticky/fixed para não cobrir
+              os cards de Termos e Minhas Masters durante o scroll. */}
+          <div className="glass-card rounded-2xl border border-gold-premium/20 p-5 md:p-7">
             <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5">Resumo</h2>
             <div className="space-y-2 text-xs text-white/50">
               <div className="flex justify-between"><span>Obra</span><span className="text-white/85 truncate max-w-[60%]">{form.title || '—'}</span></div>
