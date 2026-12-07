@@ -7,6 +7,9 @@ import {
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { formatCurrency, modalidadeLabel } from './utils';
+import { useMasterSession } from './MasterSessionContext';
+import { formatCpfCnpj } from './cadastro';
+import { downloadCertificatePreview } from './certificatePreview';
 
 /**
  * Área real de cadastro e upload do MasterOn Studio.
@@ -40,12 +43,10 @@ const ASSET_FIELDS = [
     hint: 'Letra, créditos e dados técnicos da gravação.',
     accept: '.pdf,application/pdf', icon: FileText,
   },
-  {
-    kind: 'certificado', label: 'Certificado / termo de licenciamento (PDF)',
-    hint: 'Documento de autoria ou termo da licença escolhida.',
-    accept: '.pdf,application/pdf', icon: FileText,
-  },
 ];
+
+// O certificado NÃO é enviado pelo dono: é gerado após o pagamento.
+const PACKAGE_KINDS = new Set(ASSET_FIELDS.map((f) => f.kind));
 
 const EMPTY_FORM = {
   title: '', artista: '', genero: '', ano: '', duracao: '',
@@ -65,8 +66,9 @@ function fileSize(bytes) {
 export default function MasterStudio() {
   const { id: editId } = useParams();
   const navigate = useNavigate();
+  const { user: sessionUser, profile } = useMasterSession();
 
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(sessionUser);
   const [form, setForm] = useState(EMPTY_FORM);
   const [files, setFiles] = useState({});
   const [coverFile, setCoverFile] = useState(null);
@@ -504,7 +506,10 @@ export default function MasterStudio() {
               <div className="flex justify-between"><span>Crédito</span><span className="text-white/85 truncate max-w-[60%]">{form.artista || '—'}</span></div>
               <div className="flex justify-between"><span>{modalidadeLabel('licenca')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_licenca || 0)}</span></div>
               <div className="flex justify-between"><span>{modalidadeLabel('exclusiva')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_exclusiva || 0)}</span></div>
-              <div className="flex justify-between"><span>Arquivos no pacote</span><span className="text-white/85">{assets.length}/5</span></div>
+              <div className="flex justify-between">
+                <span>Arquivos no pacote</span>
+                <span className="text-white/85">{assets.filter((a) => PACKAGE_KINDS.has(a.kind)).length}/{ASSET_FIELDS.length}</span>
+              </div>
             </div>
 
             <button
@@ -528,20 +533,39 @@ export default function MasterStudio() {
             )}
           </div>
 
-          {/* TERMOS VIGENTES */}
-          {terms.length > 0 && (
-            <div className="glass-card rounded-2xl border border-white/10 p-5">
-              <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-3">Termos vigentes</h2>
-              <div className="space-y-2">
-                {terms.map((term) => (
-                  <p key={term.modalidade} className="text-[11px] text-white/40 leading-relaxed">
-                    <span className="text-white/70 font-bold">{modalidadeLabel(term.modalidade)} v{term.versao}:</span>{' '}
-                    {term.texto}
-                  </p>
-                ))}
-              </div>
+          {/* TERMOS VIGENTES + TITULAR + PRÉVIA DO CERTIFICADO */}
+          <div className="glass-card rounded-2xl border border-gold-premium/15 p-5">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-3">
+              Termos vigentes e titular
+            </h2>
+            <div className="space-y-2 text-[11px] text-white/45 leading-relaxed">
+              <p>
+                <span className="text-white/70 font-bold">Licenciante (titular):</span>{' '}
+                {profile?.full_name || 'Josemyr da Silva Olegário'} — CPF {formatCpfCnpj(profile?.cpf_cnpj || '93125224772')}
+              </p>
+              <p>
+                <span className="text-white/70 font-bold">Fonograma:</span> gerado com apoio de Inteligência Artificial
+                (Plataforma Suno), gravação master única e irrepetível.
+              </p>
+              <p>
+                <span className="text-white/70 font-bold">Certificado:</span> emitido automaticamente em PDF após a
+                confirmação do pagamento, com os dados do titular e do adquirente — sem preenchimento manual.
+              </p>
+              {terms.map((term) => (
+                <p key={term.modalidade}>
+                  <span className="text-white/70 font-bold">{modalidadeLabel(term.modalidade)} v{term.versao}:</span>{' '}
+                  {term.texto}
+                </p>
+              ))}
             </div>
-          )}
+            <button
+              type="button"
+              onClick={() => downloadCertificatePreview({ profile, track: form })}
+              className="mt-4 w-full py-3 rounded-xl border border-gold-premium/40 bg-gold-premium/10 text-[10px] font-black uppercase tracking-widest text-gold-premium hover:bg-gold-premium/20 transition-colors"
+            >
+              Pré-visualizar modelo do certificado (PDF)
+            </button>
+          </div>
 
           {/* OBRAS DO ESTÚDIO */}
           <div className="glass-card rounded-2xl border border-white/10 p-5">

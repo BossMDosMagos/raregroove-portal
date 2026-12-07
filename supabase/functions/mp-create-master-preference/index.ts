@@ -5,6 +5,10 @@
 // Este function só aceita POST com metadata.kind === 'master' e aponta
 // o webhook para process-master-purchase.
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
+const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,6 +20,28 @@ const PRODUCTION_URL = "https://portalraregroove.com";
 const WEBHOOK_URL =
   "https://hlfirfukbrisfpebaaur.supabase.co/functions/v1/process-master-purchase";
 const MASTER_REFERENCE = /^MASTER-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Registra IP e aceite eletrônico no pedido antes de abrir o checkout. */
+async function registerAcceptance(externalReference: string, metadata: any, req: Request) {
+  try {
+    const purchaseId = String(externalReference).slice('MASTER-'.length);
+    if (!/^[0-9a-f-]{36}$/i.test(purchaseId)) return;
+    const forwarded = req.headers.get('x-forwarded-for') || '';
+    const ip = (req.headers.get('cf-connecting-ip') || forwarded.split(',')[0] ||
+                req.headers.get('x-real-ip') || '').trim();
+    const acceptedAt = metadata?.accepted_at ? String(metadata.accepted_at) : null;
+    if (!ip && !acceptedAt) return;
+    const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const patch: Record<string, unknown> = {};
+    if (ip) patch.buyer_ip = ip;
+    if (acceptedAt && !Number.isNaN(new Date(acceptedAt).getTime())) patch.accepted_at = acceptedAt;
+    await admin.from('master_purchases').update(patch).eq('id', purchaseId);
+  } catch (err) {
+    console.error('[master-preference] Falha ao registrar aceite/IP:', err);
+  }
+}
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -128,6 +154,8 @@ serve(async (req) => {
         surname: payer?.surname || "Master",
       };
     }
+
+    await registerAcceptance(String(external_reference), metadata, req);
 
     const idempotencyKey = `MASTER-${Date.now()}-${crypto.randomUUID()}`;
 

@@ -96,7 +96,7 @@ serve(async (req) => {
     // 2) 🔒 PRÉ-REQUISITO: compra paga deste buyer para esta obra.
     const { data: purchase, error: purchaseError } = await admin
       .from('master_purchases')
-      .select('id, modalidade, valor, status, granted_at, payment_id')
+      .select('id, modalidade, valor, status, granted_at, payment_id, certificate_path, certificate_hash, order_id')
       .eq('buyer_id', buyerId)
       .eq('track_id', trackId)
       .eq('status', 'pago')
@@ -119,6 +119,8 @@ serve(async (req) => {
     if (assetsError) throw assetsError;
 
     const eligible = (assets || []).filter((asset) => {
+      // O certificado é gerado pelo sistema, nunca enviado pelo dono.
+      if (asset.kind === 'certificado') return false;
       if (!PAID_KINDS.has(asset.kind)) return false;
       // Impede path traversal / assinatura de arquivo de outra obra.
       return String(asset.b2_key || '').startsWith(`masters/${trackId}/`);
@@ -146,13 +148,31 @@ serve(async (req) => {
       url: `${base}/file/${BUCKET_NAME}/${asset.b2_key}?Authorization=${downloadAuth.authorizationToken}`,
     }));
 
+    // Certificado: URL assinada do bucket privado, vinculada a este pedido.
+    if (purchase.certificate_path) {
+      const { data: signed } = await admin.storage
+        .from('master-certificates')
+        .createSignedUrl(purchase.certificate_path, 900);
+      if (signed?.signedUrl) {
+        files.push({
+          kind: 'certificado',
+          checksum: purchase.certificate_hash,
+          b2_key: purchase.certificate_path,
+          filename: 'certificado-licenciamento.pdf',
+          url: signed.signedUrl,
+        });
+      }
+    }
+
     return json({
       purchase: {
         id: purchase.id,
+        order_id: purchase.order_id,
         modalidade: purchase.modalidade,
         valor: purchase.valor,
         payment_id: purchase.payment_id,
         granted_at: purchase.granted_at,
+        certificate_hash: purchase.certificate_hash,
       },
       license: terms || null,
       files,

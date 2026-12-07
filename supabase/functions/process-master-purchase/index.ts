@@ -11,6 +11,7 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const MP_ACCESS_TOKEN = Deno.env.get('MP_ACCESS_TOKEN');
 const MP_WEBHOOK_SECRET = Deno.env.get('MP_WEBHOOK_SECRET');
+const CERTIFICATE_URL = `${SUPABASE_URL}/functions/v1/master-certificate`;
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -81,6 +82,24 @@ async function markPaid(admin: ReturnType<typeof adminClient>, purchaseId: strin
     .update({ status: 'pago', payment_id: paymentId, granted_at: now, updated_at: now, ...extra })
     .eq('id', purchaseId);
   if (error) throw error;
+}
+
+/** Gera o certificado preenchido e grava no Storage privado (idempotente). */
+async function issueCertificate(purchaseId: string) {
+  const res = await fetch(CERTIFICATE_URL, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${SERVICE_ROLE_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ mode: 'issue', purchase_id: purchaseId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error('[master-webhook] Falha ao emitir certificado:', data);
+    return false;
+  }
+  return true;
 }
 
 serve(async (req) => {
@@ -154,6 +173,7 @@ serve(async (req) => {
 
     // Idempotência: pagamento já processado.
     if (purchase.status === 'pago' && purchase.payment_id === String(payment.id)) {
+      if (!purchase.certificate_hash) await issueCertificate(purchaseId);
       return ok({ received: true, already_processed: true, purchaseId });
     }
 
@@ -195,6 +215,7 @@ serve(async (req) => {
         // existe outro vencedor → esta compra é a legítima.
         if (trackNow?.status === 'vendido' && !otherWinner) {
           await markPaid(admin, purchaseId, String(payment.id));
+          await issueCertificate(purchaseId);
           return ok({ received: true, purchaseId, recovered: true });
         }
 
@@ -210,8 +231,9 @@ serve(async (req) => {
       }
     }
 
-    // LICENÇA: não há travamento de estoque/obra.
+    // Gravação paga (licença ou exclusiva vencida): emite o certificado.
     await markPaid(admin, purchaseId, String(payment.id));
+    await issueCertificate(purchaseId);
 
     return ok({
       received: true,
