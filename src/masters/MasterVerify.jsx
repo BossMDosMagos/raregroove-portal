@@ -4,7 +4,7 @@ import { CheckCircle2, Disc3, FileText, LockKeyhole, ShieldCheck, AlertTriangle 
 import { supabase } from '../lib/supabase';
 
 export default function MasterVerify() {
-  const { hash } = useParams();
+  const { code } = useParams();
   const [certificate, setCertificate] = useState(null);
   const [purchase, setPurchase] = useState(null);
   const [track, setTrack] = useState(null);
@@ -12,7 +12,7 @@ export default function MasterVerify() {
   const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
-    if (!hash || hash.length !== 64) {
+    if (!code) {
       setNotFound(true);
       setLoading(false);
       return;
@@ -20,11 +20,13 @@ export default function MasterVerify() {
     let active = true;
     (async () => {
       try {
-        // Busca a compra pelo hash do certificado (coluna certificate_hash).
+        // Tenta buscar pelo verification_code primeiro (código curto: MST-XXXXXXXX)
+        // Se não encontrar, tenta pelo certificate_hash (SHA-256 de 64 chars)
+        const isHash = /^[0-9a-f]{64}$/i.test(code);
         const { data: p, error: pErr } = await supabase
           .from('master_purchases')
-          .select('id, order_id, modalidade, valor, status, granted_at, accepted_at, certificate_hash, certificate_path, track_id, buyer_id')
-          .eq('certificate_hash', hash)
+          .select('id, order_id, modalidade, valor, status, granted_at, accepted_at, certificate_hash, certificate_path, verification_code, track_id, buyer_id')
+          .is(isHash ? 'certificate_hash' : 'verification_code', code)
           .maybeSingle();
         if (pErr) throw pErr;
         if (!p) {
@@ -33,15 +35,16 @@ export default function MasterVerify() {
         }
         setPurchase(p);
 
-        // Busca os dados da obra e do comprador.
+        // Busca os dados da obra e do comprador
         const [tRes, bRes] = await Promise.all([
-          supabase.from('master_tracks').select('id, title, artista, genero, ano, duracao, capa').eq('id', p.track_id).maybeSingle(),
+          supabase.from('master_tracks').select('title, genero, ano, duracao, capa').eq('id', p.track_id).maybeSingle(),
           supabase.from('profiles').select('id, full_name, cpf_cnpj, email').eq('id', p.buyer_id).maybeSingle(),
         ]);
         if (tRes.data) setTrack(tRes.data);
         setCertificate({
           orderId: p.order_id || p.id,
           hash: p.certificate_hash,
+          verificationCode: p.verification_code,
           issuedAt: p.granted_at,
           acceptedAt: p.accepted_at,
           buyerName: bRes?.data?.full_name || '—',
@@ -55,7 +58,7 @@ export default function MasterVerify() {
       }
     });
     return () => { active = false; };
-  }, [hash]);
+  }, [code]);
 
   if (loading) {
     return (
@@ -72,7 +75,7 @@ export default function MasterVerify() {
         <AlertTriangle size={42} className="text-amber-500/70 mb-4" />
         <h1 className="text-2xl font-black uppercase">Certificado não encontrado</h1>
         <p className="text-sm text-white/40 mt-2 max-w-md">
-          O código de autenticidade informado não corresponde a nenhum certificado válido emitido pelo MasterOn Studio.
+          O código de verificação informado não corresponde a nenhum certificado válido emitido pelo MasterOn Studio.
         </p>
         <Link to="/masters" className="mt-8 text-xs uppercase tracking-widest text-gold-premium underline">
           ← Voltar à vitrine
@@ -102,6 +105,10 @@ export default function MasterVerify() {
                 Autenticidade
               </h2>
               <div className="space-y-3 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-white/45">Código de verificação</span>
+                  <span className="font-mono text-xs text-white/70 break-all">{certificate.verificationCode}</span>
+                </div>
                 <div className="flex justify-between">
                   <span className="text-white/45">Código de autenticidade (SHA-256)</span>
                   <span className="font-mono text-xs text-white/70 break-all">{certificate.hash}</span>
@@ -136,7 +143,7 @@ export default function MasterVerify() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
                   <p className="text-[10px] uppercase tracking-widest text-gold-premium/80 mb-2">Licenciante (titular do fonograma)</p>
-                  <p className="text-sm font-bold text-white">{track?.title ? 'MasterOn Studio' : '—'}</p>
+                  <p className="text-sm font-bold text-white">Josemyr da Silva Olegário</p>
                   <p className="text-[11px] text-white/40 mt-1">{certificate.buyerDoc}</p>
                   <p className="text-[11px] text-white/40 mt-1">{certificate.buyerEmail}</p>
                 </div>
@@ -156,12 +163,7 @@ export default function MasterVerify() {
               <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
                 <p className="text-[10px] uppercase tracking-widest text-gold-premium/80 mb-2">Título da obra</p>
                 <p className="text-sm font-bold text-white">{track?.title || '—'}</p>
-                <p className="text-[11px] text-white/40 mt-1">{track?.artista || '—'}</p>
-                <div className="mt-3 flex gap-2 text-[10px] text-white/40 uppercase tracking-widest">
-                  <span>{track?.genero || '—'}</span>
-                  <span>{track?.ano || '—'}</span>
-                  <span>{track?.duracao || '—'}</span>
-                </div>
+                <p className="text-[11px] text-white/40 mt-1">{track?.genero || '—'} &bull; {track?.ano || '—'} &bull; {track?.duracao || '—'}</p>
                 <p className="mt-3 text-[10px] text-white/40 italic">
                   Gerado com apoio de Inteligência Artificial (Plataforma Suno) — gravação master única e irrepetível.
                 </p>
@@ -172,9 +174,9 @@ export default function MasterVerify() {
           <div className="mt-6 flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.02] p-4">
             <ShieldCheck size={14} className="text-gold-premium shrink-0" />
             <p className="text-xs text-white/50 leading-relaxed">
-              Este certificado é um documento eletrônico emitido pelo MasterOn Studio. O código SHA-256 acima permite
-              verificar a autenticidade a qualquer momento nesta página. Não há assinatura manuscrita, nos termos da
-              Medida Provisória nº 2.200-2/2001.
+              Este certificado é um documento eletrônico emitido pelo MasterOn Studio. O código de verificação e o hash SHA-256
+              acima permitem confirmar a autenticidade a qualquer momento nesta página. Não há assinatura manuscrita, nos termos
+              da Medida Provisória nº 2.200-2/2001.
             </p>
           </div>
 

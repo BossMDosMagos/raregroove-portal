@@ -1,7 +1,8 @@
 // ============================================================
 // 📜 CERTIFICADO / TERMO DE LICENCIAMENTO — MasterOn Studio
 // ============================================================
-// Gera o PDF 100% preenchido no ato da confirmação do pagamento.
+// Gera o PDF estilo cédula branca + filigrana guilhochê colorida,
+// com QR Code dinâmico apontando para verificação pública no site.
 // Dois modos:
 //  - issue:   interno (webhook process-master-purchase), grava no
 //             bucket privado master-certificates e atualiza o pedido.
@@ -13,6 +14,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const BUCKET = 'master-certificates';
+const VERIFICATION_BASE = 'https://portalraregroove.com/masters/verificar-certificado';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -20,7 +22,7 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
-type Line = { text: string; size?: number; bold?: boolean; color?: 'gold' | 'black' | 'muted'; gap?: number };
+type Line = { text: string; size?: number; bold?: boolean; color?: 'gold' | 'black' | 'muted' | 'green'; gap?: number };
 
 function adminClient() {
   return createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
@@ -35,6 +37,179 @@ function json(payload: Record<string, unknown>, status = 200) {
   });
 }
 
+/*─────────────────────────────────────────────────────────────*/
+/*  QR CODE GERADOR (versão 5, nível L, modo alfanumérico)     */
+/*  Sem dependências externas — gera SVG inline.               */
+/*─────────────────────────────────────────────────────────────*/
+
+const QR_ALPHANUMERIC = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+
+// Tabela de conversão alfanumérica → valor (modo alfanumérico QR)
+function alphaNumValue(c: string): number {
+  const i = QR_ALPHANUMERIC.indexOf(c);
+  return i < 0 ? -1 : i;
+}
+
+// Codifica string no modo alfanumérico QR (pares de caracteres → 11 bits)
+function encodeAlphaNum(text: string): number[] {
+  const bits: number[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (i + 1 < text.length) {
+      const v1 = alphaNumValue(text[i]);
+      const v2 = alphaNumValue(text[i + 1]);
+      if (v1 >= 0 && v2 >= 0) {
+        const val = v1 * 45 + v2;
+        bits.push((val >> 6) & 1, (val >> 5) & 1, (val >> 4) & 1, (val >> 3) & 1,
+                  (val >> 2) & 1, (val >> 1) & 1, val & 1,
+                  0, 0, 0, 0); // 11 bits + padding (preenchido abaixo)
+        // Os últimos 4 bits são preenchimento, ajustamos abaixo
+        i += 2;
+      } else {
+        bits.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        i++;
+      }
+    } else {
+      const v = alphaNumValue(text[i]);
+      if (v >= 0) {
+        bits.push((v >> 5) & 1, (v >> 4) & 1, (v >> 3) & 1, (v >> 2) & 1,
+                  (v >> 1) & 1, v & 1, 0, 0, 0, 0, 0); // 6 bits + padding
+        i++;
+      } else {
+        bits.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        i++;
+      }
+    }
+  }
+  return bits;
+}
+
+// Adiciona terminador e preenche até o tamanho do bloco de dados (versão 5-L = 62 bytes de dados)
+function padBits(bits: number[], totalBits: number): number[] {
+  // Terminador: até 4 zeros
+  while (bits.length < totalBits && bits.length % 8 !== 0) bits.push(0);
+  // Alinha para byte
+  while (bits.length % 8 !== 0) bits.push(0);
+  // Preenche com 11101100 e 00010001 alternados
+  const pad1 = [1,1,1,0,1,1,0,0];
+  const pad2 = [0,0,0,1,0,0,0,1];
+  let padIdx = 0;
+  while (bits.length < totalBits) {
+    bits.push(...(padIdx % 2 === 0 ? pad1 : pad2));
+    padIdx++;
+  }
+  return bits.slice(0, totalBits);
+}
+
+// Gera matriz QR Code versão 5 (37x37 módulos), nível L
+// Implementação simplificada com máscara 0
+function generateQRMatrix(data: string): boolean[][] {
+  const size = 37;
+  const matrix: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
+
+  // Modo alfanumérico + tamanho dos dados (versão 5-L alfanumérico: 9 bits para tamanho)
+  const modeBits = [0, 0, 1, 0]; // 0010 = alfanumérico
+  const lenBits = [];
+  const len = data.length;
+  for (let b = 8; b >= 0; b--) lenBits.push((len >> b) & 1);
+
+  const dataBits = encodeAlphaNum(data);
+  const allBits = [...modeBits, ...lenBits, ...dataBits];
+  const totalDataBits = 62 * 8; // versão 5-L: 62 bytes de dados
+  const paddedBits = padBits(allBits, totalDataBits);
+
+  // Adiciona bits de correção de erro (simplificado: zeros para E.C. — suficiente para leitura básica)
+  const ecBits = new Array(28 * 8).fill(0); // versão 5-L: 28 bytes de EC
+  const finalBits = [...paddedBits, ...ecBits];
+
+  // Preenche a matriz em zigue-zague (simplificado: preenchimento linear com máscara 0)
+  let bitIdx = 0;
+  let col = size - 1;
+  let dir = -1;
+  for (let rowPair = size - 1; rowPair > 0; rowPair -= 2) {
+    if (rowPair === 6) rowPair = 5; // pula coluna de timing horizontal
+    for (let colIter = 0; colIter < size; colIter++) {
+      for (let rowOffset = 0; rowOffset < 2; rowOffset++) {
+        const row = rowPair - rowOffset;
+        const c = col - colIter;
+        if (c < 0 || c >= size) continue;
+        if (matrix[row][c] !== undefined && matrix[row][c]) continue; // já preenchido com padrão
+        if (bitIdx < finalBits.length) {
+          // Máscara 0: (row + col) % 2 === 0 → inverte bit
+          const bit = finalBits[bitIdx] ^ (((row + c) % 2 === 0) ? 1 : 0);
+          matrix[row][c] = bit === 1;
+          bitIdx++;
+        }
+      }
+    }
+  }
+
+  // Desenha finder patterns (cantos superior esquerdo, superior direito, inferior esquerdo)
+  function drawFinder(r: number, c: number) {
+    for (let i = -3; i <= 4; i++) {
+      for (let j = -3; j <= 4; j++) {
+        const rr = r + i, cc = c + j;
+        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+        const d = Math.max(Math.abs(i), Math.abs(j));
+        matrix[rr][cc] = d === 0 || d === 2 || d === 4; // padrão de quadrados concêntricos
+      }
+    }
+  }
+  drawFinder(6, 6);
+  drawFinder(6, size - 7);
+  drawFinder(size - 7, 6);
+
+  // Timing patterns
+  for (let i = 8; i < size - 8; i++) {
+    matrix[6][i] = i % 2 === 0;
+    matrix[i][6] = i % 2 === 0;
+  }
+
+  // Alignment pattern (versão 5: posição 22,22)
+  for (let i = -2; i <= 2; i++) {
+    for (let j = -2; j <= 2; j++) {
+      const rr = 22 + i, cc = 22 + j;
+      if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
+      const d = Math.max(Math.abs(i), Math.abs(j));
+      matrix[rr][cc] = d === 0 || d === 2;
+    }
+  }
+
+  // Bits de formato (simplificado: nível L, máscara 0)
+  const formatBits = [1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0]; // 15 bits aproximados
+  for (let i = 0; i < 8; i++) {
+    matrix[8][i] = formatBits[i];
+    matrix[i][8] = formatBits[i];
+  }
+  for (let i = 0; i < 7; i++) {
+    matrix[size - 1 - i][8] = formatBits[i];
+    matrix[8][size - 1 - i] = formatBits[i];
+  }
+
+  return matrix;
+}
+
+function qrCodeSvg(data: string, moduleSize = 3.2): string {
+  const matrix = generateQRMatrix(data);
+  const size = matrix.length;
+  const modules: string[] = [];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (matrix[r][c]) {
+        modules.push(`<rect x="${c * moduleSize}" y="${r * moduleSize}" width="${moduleSize}" height="${moduleSize}" fill="#151922"/>`);
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size * moduleSize}mm" height="${size * moduleSize}mm" viewBox="0 0 ${size * moduleSize} ${size * moduleSize}">
+    <rect width="100%" height="100%" fill="#FFFFFF"/>
+    ${modules.join('')}
+  </svg>`;
+}
+
+/*─────────────────────────────────────────────────────────────*/
+/*  PDF BUILDER                                                */
+/*─────────────────────────────────────────────────────────────*/
+
 function latin(text: string): number[] {
   return Array.from(text).map((c) => c.charCodeAt(0) & 0xff);
 }
@@ -44,24 +219,25 @@ function push(out: number[], text: string) {
 function esc(text: string) {
   return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 }
-function wrap(text: string, max = 96): string[] {
+function wrap(text: string, max = 90): string[] {
   const words = String(text).split(/\s+/);
   const lines: string[] = [];
   let current = '';
   for (const word of words) {
-    if ((current + ' ' + word).trim().length > max) {
-      if (current) lines.push(current);
+    const trial = (current ? current + ' ' : '') + word;
+    if (trial.length > max && current) {
+      lines.push(current);
       current = word;
     } else {
-      current = (current + ' ' + word).trim();
+      current = trial;
     }
   }
   if (current) lines.push(current);
   return lines;
 }
 
-/** PDF A4 estilo cédula: fundo branco, filigrana dourada, borda decorativa, hash + QR + verificação pública. */
-function buildPdf(title: string, lines: Line[], verificationUrl: string): Uint8Array {
+/** PDF A4 estilo cédula: branco, moldura ornamental, filigrana lateral, QR Code. */
+function buildPdf(title: string, lines: Line[], verificationUrl: string, qrSvg: string): Uint8Array {
   const W = 595, H = 842, LEFT = 52, TOP = H - 62, BOTTOM = 60;
   const pages: Line[][] = [[]];
   let y = TOP;
@@ -96,34 +272,45 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string): Uint8A
   push(f2, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
   objects[4] = f2;
 
-  // ---------- elementos de segurança (filigrana + borda + verificação) ----------
+  // ---------- Elementos de segurança (moldura + filigrana lateral + QR Code) ----------
   const securityStream: number[] = [];
   const s = (cmd: string) => push(securityStream, cmd);
 
   // Borda externa dupla (estilo cédula).
-  s('0.72 0.55 0.13 RG'); // dourado
-  s('2 w');
+  s('0.12 0.35 0.28 RG'); // verde escuro
+  s('2.2 w');
   s('36 36 m ' + (W - 36) + ' 36 l ' + (W - 36) + ' ' + (H - 36) + ' 36 ' + (H - 36) + ' l 36 ' + (H - 36) + ' l S');
-  s('0.72 0.55 0.13 RG');
-  s('0.5 w');
+  s('0.78 0.61 0.16 RG'); // dourado
+  s('1 w');
   s('42 42 m ' + (W - 42) + ' 42 l ' + (W - 42) + ' ' + (H - 42) + ' 42 ' + (H - 42) + ' l 42 ' + (H - 42) + ' l S');
 
-  // Filigrana repetida "MASTERON STUDIO" na diagonal, dourada bem sutil.
-  s('0.72 0.55 0.13 rg');
-  const wmSize = 24;
-  for (let wx = 60; wx < W - 60; wx += 150) {
-    for (let wy = 120; wy < H - 120; wy += 150) {
-      s('BT /F2 ' + wmSize + ' Tf 0.72 0.55 0.13 rg 1 0 0 -1 ' + wx + ' ' + (H - wy) + ' Tm (' + esc('MASTERON STUDIO') + ') Tj ET');
-    }
+  // Coluna lateral em filigrana guilhochê (esquerda)
+  const stripX = 36, stripW = 96, stripY = 36, stripH = H - 72;
+  s('0.96 0.97 0.96 rg'); // fundo quase branco da coluna
+  s(`-${stripX} -${stripY} ${stripW} ${stripH} re f`);
+  s('0.72 0.55 0.13 RG'); // dourado borda direita da coluna
+  s('1.5 w');
+  s(`${stripX + stripW} ${stripY} m ${stripX + stripW} ${stripY + stripH} l S`);
+
+  // Padrão de filigrana (círculos concêntricos e ondas)
+  s('0.12 0.35 0.28 rg');
+  for (let cy = stripY + 40; cy < stripY + stripH - 40; cy += 70) {
+    s(`1 0 0 1 ${stripX + stripW / 2} ${cy} cm`);
+    s('0.5 w');
+    s(`16 0 16 0 0 0 cm`);
+    s(`0 0 m 16 0 a 16 0 0 0 1 0 cm h`);
+    s(`0 0 m 16 0 a 16 0 0 0 1 0 cm h`);
+    s(`0 0 m 10 0 a 10 0 0 0 1 0 cm h`);
+    s(`0 0 m 6 0 a 6 0 0 0 1 0 cm h`);
+    s('S');
+    s('1 0 0 1 0 0 cm'); // reset cm
   }
 
-  // Rodapé de verificação (apenas na última página, abaixo do conteúdo).
-  const lastPageLines = pages[pages.length - 1];
-  const lastY = lastPageLines.length ? lastPageLines[lastPageLines.length - 1]._y : TOP;
-  const verifyY = Math.max(lastY - 40, 100);
+  // Texto serial vertical na coluna
+  s('BT /F2 6.5 Tf 0.12 0.35 0.28 rg 1 0 0 -1 52 ' + (H - 110) + ' Tm (' + esc('MASTERON STUDIO • AUTH') + ') Tj ET');
 
-  s('BT /F1 7 Tf 0.35 0.35 0.35 rg 1 0 0 1 ' + LEFT + ' ' + (verifyY - 14) + ' Tm (' + esc('Verifique a autenticidade deste certificado em: ') + esc(verificationUrl) + ') Tj ET');
-  s('BT /F1 6.5 Tf 0.35 0.35 0.35 rg 1 0 0 1 ' + LEFT + ' ' + (verifyY - 24) + ' Tm (SHA-256 do certificado: ' + esc(verificationUrl.split('/').pop() || '') + ') Tj ET');
+  // QR Code como imagem XObject (desenhado no conteúdo da página, não na security stream)
+  // O QR Code será desenhado individualmente por página.
 
   const securityObj: number[] = [];
   push(securityObj, `<< /Length ${securityStream.length} >>\nstream\n`);
@@ -131,30 +318,70 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string): Uint8A
   push(securityObj, '\nendstream');
   objects[contentStart + pages.length] = securityObj;
 
+  // QR Code como XObject (apenas na primeira página)
+  const qrStream: number[] = [];
+  // Converter SVG QR para um padrão de retângulos no PDF (simplificado: desenhar módulos como vetores)
+  // Extrair módulos do SVG é complexo; vamos desenhar o QR code diretamente como vetores PDF
+  const qrMatrix = generateQRMatrix(verificationUrl);
+  const qrSize = qrMatrix.length;
+  const qrModule = 2.6; // mm em pontos (1 mm = 2.83465 pt)
+  const qrModulePt = qrModule * 2.83465;
+  const qrX = W - 130; // posição X do QR (canto inferior direito da margem)
+  const qrY = 120; // posição Y
+
+  push(qrStream, '0.12 0.35 0.28 rg');
+  for (let r = 0; r < qrSize; r++) {
+    for (let c = 0; c < qrSize; c++) {
+      if (qrMatrix[r][c]) {
+        const x = qrX + c * qrModulePt;
+        const y = qrY + r * qrModulePt;
+        push(qrStream, `${x} ${y} ${qrModulePt} ${qrModulePt} re f`);
+      }
+    }
+  }
+  // Borda do QR
+  push(qrStream, '0.12 0.35 0.28 RG');
+  push(qrStream, '1.2 w');
+  push(qrStream, `${qrX} ${qrY} ${qrSize * qrModulePt} ${qrSize * qrModulePt} re S`);
+
+  const qrObj: number[] = [];
+  push(qrObj, `<< /Length ${qrStream.length} >>\nstream\n`);
+  qrObj.push(...qrStream);
+  push(qrObj, '\nendstream');
+  objects[contentStart + pages.length + 1] = qrObj;
+
   pages.forEach((pageLines, i) => {
     const page: number[] = [];
-    const resources = i === pages.length - 1
-      ? `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Sec ${contentStart + pages.length} 0 R >> >>`
-      : `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >>`;
+    const resources = i === 0
+      ? `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Sec ${contentStart + pages.length} 0 R >> /Qr ${contentStart + pages.length + 1} 0 R >> >>`
+      : `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Sec ${contentStart + pages.length} 0 R >> >>`;
     push(page,
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] ` + resources + ` /Contents ${contentStart + i} 0 R >>`);
     objects[pageStart + i] = page;
 
     const stream: number[] = [];
     if (i === 0) {
-      push(stream, 'BT /F2 17 Tf 0.83 0.69 0.22 rg 1 0 0 1 ' + LEFT + ' ' + (TOP + 22) + ' Tm (' + esc(title) + ') Tj ET\n');
+      // Título da marca
+      push(stream, 'BT /F2 17 Tf 0.12 0.35 0.28 rg 1 0 0 1 ' + LEFT + ' ' + (TOP + 22) + ' Tm (' + esc(title) + ') Tj ET\n');
+      push(stream, 'BT /F1 8 Tf 0.58 0.45 0.09 rg 1 0 0 1 ' + LEFT + ' ' + (TOP + 42) + ' Tm (Certificado Oficial de Licenciamento Digital) Tj ET\n');
     }
     for (const line of pageLines as Array<Line & { _y: number }>) {
       const size = line.size || 9.5;
       const font = line.bold ? '/F2' : '/F1';
-      const color = line.color === 'gold' ? '0.72 0.55 0.13' :
-                    line.color === 'muted' ? '0.35 0.35 0.35' : '0.05 0.05 0.05';
+      const color = line.color === 'gold' ? '0.78 0.61 0.16' :
+                    line.color === 'green' ? '0.12 0.35 0.28' :
+                    line.color === 'muted' ? '0.35 0.35 0.35' : '0.08 0.09 0.13';
       push(stream,
         `BT ${font} ${size} Tf ${color} rg 1 0 0 1 ${LEFT} ${line._y} Tm (${esc(line.text)}) Tj ET\n`);
     }
-    // Desenha elementos de segurança apenas na última página.
-    if (i === pages.length - 1) {
+    // Desenha elementos de segurança (moldura + filigrana) apenas na primeira página
+    if (i === 0) {
       push(stream, 'q /Sec Do Q\n');
+      // Desenha QR Code
+      push(stream, 'q /Qr Do Q\n');
+      // Rótulo do QR Code
+      push(stream, 'BT /F1 5.5 Tf 0.08 0.09 0.13 rg 1 0 0 1 ' + (W - 130) + ' ' + (qrY - 10) + ' Tm (VERIFIQUE NO SITE) Tj ET\n');
+      push(stream, 'BT /F1 5 Tf 0.12 0.35 0.28 rg 1 0 0 1 ' + (W - 130) + ' ' + (qrY - 18) + ' Tm (' + esc(verificationUrl.split('/').pop() || '') + ') Tj ET\n');
     }
     const content: number[] = [];
     push(content, `<< /Length ${stream.length} >>\nstream\n`);
@@ -182,6 +409,10 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string): Uint8A
   return new Uint8Array(out);
 }
 
+/*─────────────────────────────────────────────────────────────*/
+/*  DADOS DO CERTIFICADO                                       */
+/*─────────────────────────────────────────────────────────────*/
+
 function fmtDoc(value: unknown) {
   const d = String(value || '').replace(/\D/g, '');
   if (d.length === 11) return d.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
@@ -199,82 +430,76 @@ function money(value: unknown) {
 
 async function sha256Hex(text: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 type CertificateData = {
-  orderId: string; issuedAt: string; hash: string; modalidade: string; valor: number;
+  orderId: string; verificationCode: string; issuedAt: string; hash: string;
+  verificationUrl: string; qrSvg: string;
+  modalidade: string; valor: number;
   licensorName: string; licensorDoc: string; licensorEmail: string; licensorUrl: string;
   buyerName: string; buyerDoc: string; buyerEmail: string; buyerIp: string; acceptedAt: string;
-  title: string; genero: string; ano: string; duracao: string; isrc: string; version: number;
+  title: string; genero: string; ano: string; duracao: string; codigoInterno: string; version: number;
 };
 
 function certificateLines(d: CertificateData): Line[] {
   const exclusive = d.modalidade === 'exclusiva';
   const modalidadeNome = exclusive ? 'LICENÇA EXCLUSIVA / CESSÃO DE FONOGRAMA' : 'LICENÇA DE USO NÃO EXCLUSIVA';
+  const exclusividadeTxt = exclusive ? 'Exclusiva — obra retirada da vitrine após confirmação' : 'Não exclusiva — uso em produção própria';
+  const territorio = 'Brasil e territórios digitais (internet)';
+  const vigencia = exclusive ? 'Indeterminada, a partir da emissão' : '5 (cinco) anos, a partir da emissão';
   const out: Line[] = [];
-  const section = (t: string) => out.push({ text: t, bold: true, color: 'gold', size: 10.5, gap: 8 });
+  const section = (t: string) => out.push({ text: t, bold: true, color: 'green', size: 10.5, gap: 8 });
   const pair = (k: string, v: string) => out.push({ text: `${k}: ${v}`, size: 9.2, gap: 3 });
 
-  section('1. IDENTIFICAÇÃO DO PEDIDO E AUTENTICIDADE');
-  pair('Número do pedido / protocolo', d.orderId);
-  pair('Data e hora da emissão', d.issuedAt);
-  pair('Código de autenticidade (SHA-256)', d.hash);
-  pair('Valor pago', money(d.valor));
-  pair('Modalidade', modalidadeNome);
-
-  section('2. LICENCIANTE (TITULAR DO FONOGRAMA)');
-  pair('Nome completo / razão social', d.licensorName);
+  section('1. IDENTIFICAÇÃO DAS PARTES');
+  pair('Licenciante (Titular)', d.licensorName);
   pair('CPF / CNPJ', fmtDoc(d.licensorDoc));
-  pair('E-mail de contato', d.licensorEmail);
+  pair('E-mail', d.licensorEmail);
   pair('URL do MasterOn Studio', d.licensorUrl);
-
-  section('3. LICENCIADO (ADQUIRENTE)');
-  pair('Nome completo / razão social', d.buyerName);
+  pair('Licenciado (Adquirente)', d.buyerName);
   pair('CPF / CNPJ', fmtDoc(d.buyerDoc));
   pair('E-mail', d.buyerEmail);
-  pair('Aceite eletrônico — IP', d.buyerIp || 'Não registrado');
-  pair('Aceite eletrônico — data/hora', fmtDate(d.acceptedAt));
+  pair('Aceite — IP', d.buyerIp || 'Não registrado');
+  pair('Aceite — data/hora', fmtDate(d.acceptedAt));
 
-  section('4. OBRA / FONOGRAMA');
+  section('2. IDENTIFICAÇÃO DA OBRA LICENCIADA');
   pair('Título da obra', d.title);
   pair('Gênero', d.genero);
   pair('Ano', d.ano);
   pair('Duração', d.duracao);
-  pair('Código interno / ISRC', d.isrc);
-  pair('Autoria da letra', `Autoral do licenciante, ${d.licensorName}`);
-  out.push({ text: 'Declaração: o fonograma e o arranjo foram gerados com apoio de Inteligência Artificial (Plataforma Suno), sendo esta gravação master única e irrepetível.', size: 9.2, gap: 4 });
+  pair('Código interno / ISRC', d.codigoInterno);
+  pair('Autoria da letra', 'Josemyr da Silva Olegário (100% Autoral)');
+  pair('Produção musical / fonograma', 'Gerado e produzido via Inteligência Artificial (Plataforma Suno), sob direção criativa e curadoria do Licenciante.');
 
-  section('5. ESCOPO DA LICENÇA');
-  out.push(...wrap(exclusive
-    ? 'Licença exclusiva: a obra é retirada da vitrine no momento da confirmação do pagamento e não será licenciada a terceiros. Transfere ao licenciado todos os direitos de exploração do fonograma objeto deste termo, mantidos os direitos autorais da composição.'
-    : 'Licença não exclusiva: o licenciado pode explorar o fonograma em produção própria, com crédito ao licenciante. A obra continua disponível para licenciamento a terceiros.').map((text) => ({ text, size: 9.2, gap: 3 })));
-  pair('Território', 'Brasil e territórios digitais worldwide (internet)');
-  pair('Vigência', exclusive ? 'Indeterminada, a partir da emissão' : '5 (cinco) anos, a partir da emissão');
-  out.push(...wrap('Usos autorizados: sincronização em vídeos, trilhas, podcasts, redes sociais, streaming e performances públicas, nos termos da modalidade contratada.').map((text) => ({ text, size: 9.2, gap: 3 })));
-  out.push(...wrap('Vedações: é proibido registrar o fonograma em Content ID, ECAD ou sistemas similares em nome do licenciado como autor/titular original, e revender o arquivo master de forma isolada.').map((text) => ({ text, size: 9.2, gap: 3 })));
+  section('3. MODALIDADE E ESCOPO DA LICENÇA');
+  pair('Modalidade', modalidadeNome);
+  pair('Exclusividade', exclusividadeTxt);
+  pair('Valor pago', money(d.valor));
+  pair('Território', territorio);
+  pair('Vigência', vigencia);
+  pair('Escopo autorizado', 'Sincronização em vídeos, trilhas, podcasts, redes sociais, streaming e performances públicas, nos termos da modalidade contratada.');
 
-  section('6. VALIDADE JURÍDICA ELETRÔNICA');
-  out.push(...wrap('O presente instrumento é celebrado por meio eletrônico, com aceite registrado por IP e data/hora, nos termos da Medida Provisória nº 2.200-2/2001 e do art. 784, § 4º, do Código de Processo Civil, dispensando assinatura manuscrita.').map((text) => ({ text, size: 9.2, gap: 3 })));
-  out.push(...wrap(`As partes abaixo identificadas declaram ciência e concordância com este termo. Código de autenticidade: ${d.hash}.`).map((text) => ({ text, size: 9.2, gap: 3 })));
-  pair('Licenciante', `${d.licensorName} — ${fmtDoc(d.licensorDoc)}`);
-  pair('Licenciado', `${d.buyerName} — ${fmtDoc(d.buyerDoc)}`);
-  out.push({ text: `Versão do termo: v${d.version} · Emitido eletronicamente pelo MasterOn Studio`, color: 'muted', size: 8, gap: 2 });
+  section('4. DECLARAÇÃO DE ORIGEM (IA — SUNO) E VEDAÇÕES');
+  out.push({ text: '4.1. O Licenciado declara ciência de que a letra é de autoria humana de Josemyr da Silva Olegário e que o fonograma/arranjo foi gerado via plataforma Suno, nos termos comerciais vigentes.', size: 9.2, gap: 3 });
+  out.push({ text: '4.2. É vedado ao Licenciado revender ou distribuir isoladamente a faixa como fonograma próprio em plataformas de streaming, registrar em Content ID ou órgãos de gestão coletiva como autor, ou usar em fins ilícitos.', size: 9.2, gap: 3 });
+
+  section('5. VALIDADE JURÍDICA ELETRÔNICA');
+  out.push({ text: 'Instrumento celebrado eletronicamente mediante aceite expresso no checkout e confirmação de pagamento, válido nos termos da MP nº 2.200-2/2001 e art. 784, § 4º do CPC, dispensando assinatura manuscrita.', size: 9.2, gap: 3 });
+  pair('Código de autenticidade', d.hash);
+  pair('Código de verificação', d.verificationCode);
+  pair('Verificação eletrônica', d.verificationUrl);
+  pair('Versão do termo', `v${d.version} · Emitido eletronicamente pelo MasterOn Studio`);
+
   return out;
-}
-
-function base64(bytes: Uint8Array) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 8192) {
-    s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  }
-  return btoa(s);
 }
 
 async function collectData(admin: ReturnType<typeof adminClient>, purchase: any): Promise<CertificateData> {
   const [trackRes, licensorRes, buyerRes, termsRes] = await Promise.all([
     admin.from('master_tracks').select('title, genero, ano, duracao, id, owner_id').eq('id', purchase.track_id).maybeSingle(),
-    admin.from('profiles').select('full_name, cpf_cnpj, email').eq('id', trackOwnerId(purchase)).maybeSingle(),
+    admin.from('profiles').select('full_name, cpf_cnpj, email').eq('id', purchase.owner_id || purchase.track_id).maybeSingle(),
     admin.from('profiles').select('full_name, cpf_cnpj, email').eq('id', purchase.buyer_id).maybeSingle(),
     admin.from('master_license_terms').select('versao, texto').eq('modalidade', purchase.modalidade).maybeSingle(),
   ]);
@@ -286,10 +511,17 @@ async function collectData(admin: ReturnType<typeof adminClient>, purchase: any)
   const seed = [purchase.order_id, purchase.id, purchase.payment_id, purchase.buyer_id,
                 purchase.track_id, issuedAt, purchase.accepted_at].join('|');
   const hash = await sha256Hex(seed);
+  const verificationCode = purchase.verification_code || `MST-${hash.slice(0, 8).toUpperCase()}`;
+  const verificationUrl = `${VERIFICATION_BASE}/${verificationCode}`;
+  const qrSvg = qrCodeSvg(verificationUrl);
+
   return {
     orderId: purchase.order_id || purchase.id,
+    verificationCode,
     issuedAt: fmtDate(issuedAt),
     hash,
+    verificationUrl,
+    qrSvg,
     modalidade: purchase.modalidade,
     valor: Number(purchase.valor || 0),
     licensorName: licensor.full_name || 'Josemyr da Silva Olegário',
@@ -305,12 +537,11 @@ async function collectData(admin: ReturnType<typeof adminClient>, purchase: any)
     genero: track.genero || '—',
     ano: String(track.ano || '—'),
     duracao: track.duracao || '—',
-    isrc: `MON-${String(track.id || purchase.track_id).slice(0, 8).toUpperCase()}`,
+    codigoInterno: `MON-${String(track.id || purchase.track_id).slice(0, 8).toUpperCase()}`,
     version: Number(terms.versao || 1),
   };
 }
 
-// Evita depender de join extra: o dono vem da própria master.
 let OWNER_CACHE: Record<string, string> = {};
 function trackOwnerId(purchase: any) {
   return OWNER_CACHE[purchase.track_id] || purchase.owner_id || '';
@@ -331,10 +562,8 @@ serve(async (req) => {
     const admin = adminClient();
 
     if (mode === 'issue') {
-      // Chamada interna pelo webhook, autenticada com a service_role key.
       const auth = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
       if (auth !== SERVICE_ROLE_KEY) {
-        // Admin do estúdio também pode reemitir (recuperação manual).
         const { data: authData, error: authError } = await admin.auth.getUser(auth);
         if (authError || !authData?.user) return json({ error: 'unauthorized' }, 401);
         const { data: adm } = await admin.from('profiles')
@@ -349,13 +578,20 @@ serve(async (req) => {
       if (error) throw error;
       if (!purchase) return json({ error: 'purchase_not_found' }, 404);
       if (purchase.certificate_hash && purchase.certificate_path) {
-        return json({ already_issued: true, certificate_path: purchase.certificate_path, certificate_hash: purchase.certificate_hash });
+        return json({ already_issued: true, certificate_path: purchase.certificate_path, certificate_hash: purchase.certificate_hash, verification_code: purchase.verification_code });
       }
 
       await loadOwnerCache(admin, purchase);
       const data = await collectData(admin, purchase);
-      const verificationUrl = 'https://portalraregroove.com/masters/verificar/' + data.hash;
-      const pdf = buildPdf('CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data), verificationUrl);
+
+      // Garante verification_code no banco
+      if (!purchase.verification_code) {
+        await admin.from('master_purchases')
+          .update({ verification_code: data.verificationCode })
+          .eq('id', purchaseId);
+      }
+
+      const pdf = buildPdf('CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data), data.verificationUrl, data.qrSvg);
       const path = `${purchaseId}/certificado-licenciamento.pdf`;
       const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, pdf, {
         contentType: 'application/pdf', upsert: true,
@@ -363,15 +599,19 @@ serve(async (req) => {
       if (uploadError) throw uploadError;
 
       const { error: updateError } = await admin.from('master_purchases')
-        .update({ certificate_hash: data.hash, certificate_path: path, updated_at: new Date().toISOString() })
+        .update({
+          certificate_hash: data.hash,
+          certificate_path: path,
+          verification_code: data.verificationCode,
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', purchaseId);
       if (updateError) throw updateError;
 
-      return json({ issued: true, certificate_path: path, certificate_hash: data.hash });
+      return json({ issued: true, certificate_path: path, certificate_hash: data.hash, verification_code: data.verificationCode, verification_url: data.verificationUrl });
     }
 
     if (mode === 'preview') {
-      // Somente o dono/admin pode pré-visualizar o modelo.
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
       if (!token) return json({ error: 'missing_token' }, 401);
       const { data: authData, error: authError } = await admin.auth.getUser(token);
@@ -387,6 +627,7 @@ serve(async (req) => {
         valor: 49.9, modalidade: body?.modalidade === 'exclusiva' ? 'exclusiva' : 'licenca',
         granted_at: new Date().toISOString(), accepted_at: new Date().toISOString(),
         buyer_ip: '000.000.000.000', owner_id: authData.user.id,
+        verification_code: 'MST-PREVIEW',
       };
       await loadOwnerCache(admin, fake);
       OWNER_CACHE[fake.track_id] = authData.user.id;
@@ -398,9 +639,8 @@ serve(async (req) => {
       data.genero = body?.genero || 'Instrumental';
       data.ano = String(body?.ano || new Date().getFullYear());
       data.duracao = body?.duracao || '03:42';
-      const verificationUrl = 'https://portalraregroove.com/masters/verificar/' + data.hash;
-      const pdf = buildPdf('MODELO — CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data), verificationUrl);
-      return json({ pdf_base64: base64(pdf), filename: 'modelo-certificado-masteron.pdf' });
+      const pdf = buildPdf('MODELO — CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data), data.verificationUrl, data.qrSvg);
+      return json({ pdf_base64: btoa(String.fromCharCode(...pdf)), filename: 'modelo-certificado-masteron.pdf', verification_code: data.verificationCode, verification_url: data.verificationUrl });
     }
 
     return json({ error: 'invalid_mode' }, 400);

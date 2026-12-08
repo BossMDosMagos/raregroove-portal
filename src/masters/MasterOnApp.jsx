@@ -136,6 +136,7 @@ export default function MasterOnApp() {
                 </MasterProtected>
               }
             />
+            <Route path="verificar-certificado/:code" element={<MasterVerify />} />
             <Route path="verificar/:hash" element={<MasterVerify />} />
             <Route path=":id" element={<MasterDetail />} />
             <Route path="*" element={<Navigate to="/masters" replace />} />
