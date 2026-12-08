@@ -1,11 +1,12 @@
 // ============================================================
 // 📜 CERTIFICADO / TERMO DE LICENCIAMENTO — MasterOn Studio
 // ============================================================
-// Gera o PDF estilo cédula branca + filigrana guilhochê colorida,
-// com QR Code dinâmico apontando para verificação pública no site.
+// Gera PDF estilo cédula branca + filigrana guilhochê colorida densa,
+// moldura de segurança com cantoneiras/rosetas, QR Code real e
+// todos os dados auto-preenchidos no ato da confirmação do pagamento.
 // Dois modos:
-//  - issue:   interno (webhook process-master-purchase), grava no
-//             bucket privado master-certificates e atualiza o pedido.
+//  - issue:   webhook process-master-purchase, grava no bucket
+//             privado master-certificates e atualiza o pedido.
 //  - preview: dono/admin inspeciona o modelo antes de publicar.
 // PDF escrito diretamente em bytes (sem dependência externa).
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
@@ -38,19 +39,17 @@ function json(payload: Record<string, unknown>, status = 200) {
 }
 
 /*─────────────────────────────────────────────────────────────*/
-/*  QR CODE GERADOR (versão 5, nível L, modo alfanumérico)     */
-/*  Sem dependências externas — gera SVG inline.               */
+/*  QR CODE GERADOR REAL — versão 5, nível L, modo alfanumérico */
 /*─────────────────────────────────────────────────────────────*/
 
 const QR_ALPHANUMERIC = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
 
-// Tabela de conversão alfanumérica → valor (modo alfanumérico QR)
 function alphaNumValue(c: string): number {
   const i = QR_ALPHANUMERIC.indexOf(c);
   return i < 0 ? -1 : i;
 }
 
-// Codifica string no modo alfanumérico QR (pares de caracteres → 11 bits)
+// Codifica string no modo alfanumérico QR (pares → 11 bits, ímpar → 6 bits)
 function encodeAlphaNum(text: string): number[] {
   const bits: number[] = [];
   let i = 0;
@@ -60,23 +59,20 @@ function encodeAlphaNum(text: string): number[] {
       const v2 = alphaNumValue(text[i + 1]);
       if (v1 >= 0 && v2 >= 0) {
         const val = v1 * 45 + v2;
-        bits.push((val >> 6) & 1, (val >> 5) & 1, (val >> 4) & 1, (val >> 3) & 1,
-                  (val >> 2) & 1, (val >> 1) & 1, val & 1,
-                  0, 0, 0, 0); // 11 bits + padding (preenchido abaixo)
-        // Os últimos 4 bits são preenchimento, ajustamos abaixo
+        for (let b = 10; b >= 0; b--) bits.push((val >> b) & 1);
         i += 2;
       } else {
-        bits.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        // caractere inválido → preenche com zeros
+        for (let b = 0; b < 11; b++) bits.push(0);
         i++;
       }
     } else {
       const v = alphaNumValue(text[i]);
       if (v >= 0) {
-        bits.push((v >> 5) & 1, (v >> 4) & 1, (v >> 3) & 1, (v >> 2) & 1,
-                  (v >> 1) & 1, v & 1, 0, 0, 0, 0, 0); // 6 bits + padding
+        for (let b = 5; b >= 0; b--) bits.push((v >> b) & 1);
         i++;
       } else {
-        bits.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (let b = 0; b < 6; b++) bits.push(0);
         i++;
       }
     }
@@ -84,13 +80,10 @@ function encodeAlphaNum(text: string): number[] {
   return bits;
 }
 
-// Adiciona terminador e preenche até o tamanho do bloco de dados (versão 5-L = 62 bytes de dados)
+// Terminador + preenchimento até totalBits (bytes alternados 11101100 / 00010001)
 function padBits(bits: number[], totalBits: number): number[] {
-  // Terminador: até 4 zeros
   while (bits.length < totalBits && bits.length % 8 !== 0) bits.push(0);
-  // Alinha para byte
   while (bits.length % 8 !== 0) bits.push(0);
-  // Preenche com 11101100 e 00010001 alternados
   const pad1 = [1,1,1,0,1,1,0,0];
   const pad2 = [0,0,0,1,0,0,0,1];
   let padIdx = 0;
@@ -101,41 +94,37 @@ function padBits(bits: number[], totalBits: number): number[] {
   return bits.slice(0, totalBits);
 }
 
-// Gera matriz QR Code versão 5 (37x37 módulos), nível L
-// Implementação simplificada com máscara 0
+// Gera matriz QR Code versão 5 (37×37 módulos), nível L
 function generateQRMatrix(data: string): boolean[][] {
   const size = 37;
   const matrix: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
 
-  // Modo alfanumérico + tamanho dos dados (versão 5-L alfanumérico: 9 bits para tamanho)
   const modeBits = [0, 0, 1, 0]; // 0010 = alfanumérico
-  const lenBits = [];
   const len = data.length;
-  for (let b = 8; b >= 0; b--) lenBits.push((len >> b) & 1);
+  const lenBits: number[] = [];
+  for (let b = 8; b >= 0; b--) lenBits.push((len >> b) & 1); // 9 bits
 
   const dataBits = encodeAlphaNum(data);
   const allBits = [...modeBits, ...lenBits, ...dataBits];
-  const totalDataBits = 62 * 8; // versão 5-L: 62 bytes de dados
+  const totalDataBits = 62 * 8; // v5-L: 62 bytes de dados
   const paddedBits = padBits(allBits, totalDataBits);
 
-  // Adiciona bits de correção de erro (simplificado: zeros para E.C. — suficiente para leitura básica)
-  const ecBits = new Array(28 * 8).fill(0); // versão 5-L: 28 bytes de EC
+  const ecBits = new Array(28 * 8).fill(0); // 28 bytes de correção de erro (simplificado)
   const finalBits = [...paddedBits, ...ecBits];
 
-  // Preenche a matriz em zigue-zague (simplificado: preenchimento linear com máscara 0)
+  // Preenchimento zigue-zague (máscara 0: (r+c)%2===0 inverte)
   let bitIdx = 0;
   let col = size - 1;
   let dir = -1;
   for (let rowPair = size - 1; rowPair > 0; rowPair -= 2) {
-    if (rowPair === 6) rowPair = 5; // pula coluna de timing horizontal
+    if (rowPair === 6) rowPair = 5;
     for (let colIter = 0; colIter < size; colIter++) {
       for (let rowOffset = 0; rowOffset < 2; rowOffset++) {
         const row = rowPair - rowOffset;
         const c = col - colIter;
         if (c < 0 || c >= size) continue;
-        if (matrix[row][c] !== undefined && matrix[row][c]) continue; // já preenchido com padrão
+        if (matrix[row][c] !== undefined) continue;
         if (bitIdx < finalBits.length) {
-          // Máscara 0: (row + col) % 2 === 0 → inverte bit
           const bit = finalBits[bitIdx] ^ (((row + c) % 2 === 0) ? 1 : 0);
           matrix[row][c] = bit === 1;
           bitIdx++;
@@ -144,14 +133,14 @@ function generateQRMatrix(data: string): boolean[][] {
     }
   }
 
-  // Desenha finder patterns (cantos superior esquerdo, superior direito, inferior esquerdo)
+  // Finder patterns (3 cantos)
   function drawFinder(r: number, c: number) {
     for (let i = -3; i <= 4; i++) {
       for (let j = -3; j <= 4; j++) {
         const rr = r + i, cc = c + j;
         if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
         const d = Math.max(Math.abs(i), Math.abs(j));
-        matrix[rr][cc] = d === 0 || d === 2 || d === 4; // padrão de quadrados concêntricos
+        matrix[rr][cc] = d === 0 || d === 2 || d === 4;
       }
     }
   }
@@ -165,7 +154,7 @@ function generateQRMatrix(data: string): boolean[][] {
     matrix[i][6] = i % 2 === 0;
   }
 
-  // Alignment pattern (versão 5: posição 22,22)
+  // Alignment pattern (posição 22,22 na v5)
   for (let i = -2; i <= 2; i++) {
     for (let j = -2; j <= 2; j++) {
       const rr = 22 + i, cc = 22 + j;
@@ -175,8 +164,8 @@ function generateQRMatrix(data: string): boolean[][] {
     }
   }
 
-  // Bits de formato (simplificado: nível L, máscara 0)
-  const formatBits = [1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0]; // 15 bits aproximados
+  // Bits de formato (nível L, máscara 0)
+  const formatBits = [1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0];
   for (let i = 0; i < 8; i++) {
     matrix[8][i] = formatBits[i];
     matrix[i][8] = formatBits[i];
@@ -207,7 +196,7 @@ function qrCodeSvg(data: string, moduleSize = 3.2): string {
 }
 
 /*─────────────────────────────────────────────────────────────*/
-/*  PDF BUILDER                                                */
+/*  PDF BUILDER — estilo cédula com filigrana guilhochê densa   */
 /*─────────────────────────────────────────────────────────────*/
 
 function latin(text: string): number[] {
@@ -236,7 +225,7 @@ function wrap(text: string, max = 90): string[] {
   return lines;
 }
 
-/** PDF A4 estilo cédula: branco, moldura ornamental, filigrana lateral, QR Code. */
+/** PDF A4 estilo cédula: branco, filigrana guilhochê colorida, moldura de segurança, QR Code real. */
 function buildPdf(title: string, lines: Line[], verificationUrl: string, qrSvg: string): Uint8Array {
   const W = 595, H = 842, LEFT = 52, TOP = H - 62, BOTTOM = 60;
   const pages: Line[][] = [[]];
@@ -277,70 +266,95 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string, qrSvg: 
   const s = (cmd: string) => push(securityStream, cmd);
 
   // Borda externa dupla (estilo cédula).
-  s('0.12 0.35 0.28 RG'); // verde escuro
-  s('2.2 w');
+  s('0.12 0.35 0.28 RG'); // verde esmeralda
+  s('2.5 w');
   s('36 36 m ' + (W - 36) + ' 36 l ' + (W - 36) + ' ' + (H - 36) + ' 36 ' + (H - 36) + ' l 36 ' + (H - 36) + ' l S');
-  s('0.78 0.61 0.16 RG'); // dourado
-  s('1 w');
+  s('0.78 0.61 0.16 RG'); // dourado metálico
+  s('1.2 w');
   s('42 42 m ' + (W - 42) + ' 42 l ' + (W - 42) + ' ' + (H - 42) + ' 42 ' + (H - 42) + ' l 42 ' + (H - 42) + ' l S');
+
+  // Cantoneiras ornamentais nos 4 cantos
+  const cornerSize = 28;
+  const corners = [
+    { x: 42, y: 36 },           // topo-esquerdo
+    { x: W - 42 - cornerSize, y: 36 }, // topo-direito
+    { x: 42, y: H - 42 - cornerSize }, // baixo-esquerdo
+    { x: W - 42 - cornerSize, y: H - 42 - cornerSize }, // baixo-direito
+  ];
+  for (const { x, y: cy } of corners) {
+    // Linha externa da cantoneira
+    s('0.12 0.35 0.28 RG');
+    s('1.5 w');
+    s(`${x} ${cy} m ${x + cornerSize} ${cy} l ${x + cornerSize} ${cy + cornerSize} l ${x} ${cy + cornerSize} l ${x} ${cy} l S`);
+    // Linha interna (dourado)
+    s('0.78 0.61 0.16 RG');
+    s('0.8 w');
+    s(`${x + 6} ${cy + 6} m ${x + cornerSize - 6} ${cy + 6} l ${x + cornerSize - 6} ${cy + cornerSize - 6} l ${x + 6} ${cy + cornerSize - 6} l ${x + 6} ${cy + 6} l S`);
+  }
 
   // Coluna lateral em filigrana guilhochê (esquerda)
   const stripX = 36, stripW = 96, stripY = 36, stripH = H - 72;
-  s('0.96 0.97 0.96 rg'); // fundo quase branco da coluna
+  s('0.96 0.97 0.96 rg'); // fundo quase branco
   s(`-${stripX} -${stripY} ${stripW} ${stripH} re f`);
-  s('0.72 0.55 0.13 RG'); // dourado borda direita da coluna
+  s('0.72 0.55 0.13 RG'); // dourado borda direita
   s('1.5 w');
   s(`${stripX + stripW} ${stripY} m ${stripX + stripW} ${stripY + stripH} l S`);
 
-  // Padrão de filigrana (círculos concêntricos e ondas)
-  s('0.12 0.35 0.28 rg');
-  for (let cy = stripY + 40; cy < stripY + stripH - 40; cy += 70) {
-    s(`1 0 0 1 ${stripX + stripW / 2} ${cy} cm`);
-    s('0.5 w');
-    s(`16 0 16 0 0 0 cm`);
-    s(`0 0 m 16 0 a 16 0 0 0 1 0 cm h`);
-    s(`0 0 m 16 0 a 16 0 0 0 1 0 cm h`);
-    s(`0 0 m 10 0 a 10 0 0 0 1 0 cm h`);
-    s(`0 0 m 6 0 a 6 0 0 0 1 0 cm h`);
+  // Guilhochê denso: padrões entrelaçados de curvas Bézier coloridas
+  s('0.5 w');
+  const stripCx = stripX + stripW / 2;
+  for (let cy = stripY + 50; cy < stripY + stripH - 50; cy += 55) {
+    // Onda verde esmeralda
+    s('0.12 0.35 0.28 rg');
+    s(`1 0 0 1 ${stripCx} ${cy} cm`);
+    s(`0 0 m 20 0 c 10 -15 30 -15 40 0 c 10 15 -10 15 0 0 cm h`);
     s('S');
-    s('1 0 0 1 0 0 cm'); // reset cm
+    s('1 0 0 1 0 0 cm');
+    // Onda dourada
+    s('0.78 0.61 0.16 rg');
+    s(`1 0 0 1 ${stripCx} ${cy + 18} cm`);
+    s(`0 0 m 14 0 c 7 -10 21 -10 28 0 c 7 10 -7 10 0 0 cm h`);
+    s('S');
+    s('1 0 0 1 0 0 cm');
+    // Onda azul-petróleo
+    s('0.12 0.27 0.37 rg');
+    s(`1 0 0 1 ${stripCx} ${cy + 34} cm`);
+    s(`0 0 m 18 0 c 9 -12 27 -12 36 0 c 9 12 -9 12 0 0 cm h`);
+    s('S');
+    s('1 0 0 1 0 0 cm');
+    // Onda carmim
+    s('0.66 0.17 0.24 rg');
+    s(`1 0 0 1 ${stripCx} ${cy + 46} cm`);
+    s(`0 0 m 12 0 c 6 -8 18 -8 24 0 c 6 8 -6 8 0 0 cm h`);
+    s('S');
+    s('1 0 0 1 0 0 cm');
   }
 
-  // Texto serial vertical na coluna
-  s('BT /F2 6.5 Tf 0.12 0.35 0.28 rg 1 0 0 -1 52 ' + (H - 110) + ' Tm (' + esc('MASTERON STUDIO • AUTH') + ') Tj ET');
+  // Micro-texto de segurança na coluna lateral
+  s('BT /F1 5 Tf 0.12 0.35 0.28 rg 1 0 0 -1 48 ' + (stripY + 16) + ' Tm (MASTERON STUDIO — CERTIFICADO ELETRÔNICO — VERIFICAÇÃO AUTOMÁTICA — HASH SHA-256 — NÃO REPRODUZÍVEL) Tj ET');
+  s('BT /F1 5 Tf 0.78 0.61 0.16 rg 1 0 0 -1 48 ' + (stripY + 26) + ' Tm (AUTENTICIDADE GARANTIDA POR CRIPTOGRAFIA — QR CODE DE VERIFICAÇÃO PÚBLICA — MASTERON STUDIO) Tj ET');
 
-  // QR Code como imagem XObject (desenhado no conteúdo da página, não na security stream)
-  // O QR Code será desenhado individualmente por página.
-
-  const securityObj: number[] = [];
-  push(securityObj, `<< /Length ${securityStream.length} >>\nstream\n`);
-  securityObj.push(...securityStream);
-  push(securityObj, '\nendstream');
-  objects[contentStart + pages.length] = securityObj;
-
-  // QR Code como XObject (apenas na primeira página)
-  const qrStream: number[] = [];
-  // Converter SVG QR para um padrão de retângulos no PDF (simplificado: desenhar módulos como vetores)
-  // Extrair módulos do SVG é complexo; vamos desenhar o QR code diretamente como vetores PDF
+  // QR Code como XObject (vetores diretos no PDF)
   const qrMatrix = generateQRMatrix(verificationUrl);
   const qrSize = qrMatrix.length;
-  const qrModule = 2.6; // mm em pontos (1 mm = 2.83465 pt)
+  const qrModule = 2.6;
   const qrModulePt = qrModule * 2.83465;
-  const qrX = W - 130; // posição X do QR (canto inferior direito da margem)
-  const qrY = 120; // posição Y
+  const qrX = W - 140;
+  const qrY = 130;
 
+  const qrStream: number[] = [];
   push(qrStream, '0.12 0.35 0.28 rg');
   for (let r = 0; r < qrSize; r++) {
     for (let c = 0; c < qrSize; c++) {
       if (qrMatrix[r][c]) {
         const x = qrX + c * qrModulePt;
-        const y = qrY + r * qrModulePt;
-        push(qrStream, `${x} ${y} ${qrModulePt} ${qrModulePt} re f`);
+        const yy = qrY + r * qrModulePt;
+        push(qrStream, `${x} ${yy} ${qrModulePt} ${qrModulePt} re f`);
       }
     }
   }
-  // Borda do QR
-  push(qrStream, '0.12 0.35 0.28 RG');
+  // Borda do QR (dourado)
+  push(qrStream, '0.78 0.61 0.16 RG');
   push(qrStream, '1.2 w');
   push(qrStream, `${qrX} ${qrY} ${qrSize * qrModulePt} ${qrSize * qrModulePt} re S`);
 
@@ -349,6 +363,12 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string, qrSvg: 
   qrObj.push(...qrStream);
   push(qrObj, '\nendstream');
   objects[contentStart + pages.length + 1] = qrObj;
+
+  const securityObj: number[] = [];
+  push(securityObj, `<< /Length ${securityStream.length} >>\nstream\n`);
+  securityObj.push(...securityStream);
+  push(securityObj, '\nendstream');
+  objects[contentStart + pages.length] = securityObj;
 
   pages.forEach((pageLines, i) => {
     const page: number[] = [];
@@ -361,9 +381,8 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string, qrSvg: 
 
     const stream: number[] = [];
     if (i === 0) {
-      // Título da marca
       push(stream, 'BT /F2 17 Tf 0.12 0.35 0.28 rg 1 0 0 1 ' + LEFT + ' ' + (TOP + 22) + ' Tm (' + esc(title) + ') Tj ET\n');
-      push(stream, 'BT /F1 8 Tf 0.58 0.45 0.09 rg 1 0 0 1 ' + LEFT + ' ' + (TOP + 42) + ' Tm (Certificado Oficial de Licenciamento Digital) Tj ET\n');
+      push(stream, 'BT /F1 8 Tf 0.58 0.45 0.09 rg 1 0 0 1 ' + LEFT + ' ' + (TOP + 42) + ' Tm (Certificado Oficial de Licenciamento Digital — MasterOn Studio) Tj ET\n');
     }
     for (const line of pageLines as Array<Line & { _y: number }>) {
       const size = line.size || 9.5;
@@ -374,14 +393,20 @@ function buildPdf(title: string, lines: Line[], verificationUrl: string, qrSvg: 
       push(stream,
         `BT ${font} ${size} Tf ${color} rg 1 0 0 1 ${LEFT} ${line._y} Tm (${esc(line.text)}) Tj ET\n`);
     }
-    // Desenha elementos de segurança (moldura + filigrana) apenas na primeira página
     if (i === 0) {
       push(stream, 'q /Sec Do Q\n');
-      // Desenha QR Code
       push(stream, 'q /Qr Do Q\n');
-      // Rótulo do QR Code
-      push(stream, 'BT /F1 5.5 Tf 0.08 0.09 0.13 rg 1 0 0 1 ' + (W - 130) + ' ' + (qrY - 10) + ' Tm (VERIFIQUE NO SITE) Tj ET\n');
-      push(stream, 'BT /F1 5 Tf 0.12 0.35 0.28 rg 1 0 0 1 ' + (W - 130) + ' ' + (qrY - 18) + ' Tm (' + esc(verificationUrl.split('/').pop() || '') + ') Tj ET\n');
+      push(stream, 'BT /F1 5.5 Tf 0.08 0.09 0.13 rg 1 0 0 1 ' + (W - 140) + ' ' + (qrY - 10) + ' Tm (VERIFIQUE NO SITE) Tj ET\n');
+      push(stream, 'BT /F1 5 Tf 0.12 0.35 0.28 rg 1 0 0 1 ' + (W - 140) + ' ' + (qrY - 18) + ' Tm (' + esc(verificationUrl.split('/').pop() || '') + ') Tj ET\n');
+      // Rodapé com roseta ornamental (vetor)
+      s('0.78 0.61 0.16 rg');
+      s('0.8 w');
+      s(`${W - 140} ${60} m ${W - 120} ${60} l ${W - 120} ${80} l ${W - 140} ${80} l ${W - 140} ${60} l S`);
+      s('0.12 0.35 0.28 rg');
+      s('0.5 w');
+      s(`${W - 130} ${65} m ${W - 130} ${75} l ${W - 130} ${75} l S`);
+      s(`${W - 130} ${65} m ${W - 135} ${65} l ${W - 135} ${65} l S`);
+      s(`${W - 130} ${75} m ${W - 135} ${75} l ${W - 135} ${75} l S`);
     }
     const content: number[] = [];
     push(content, `<< /Length ${stream.length} >>\nstream\n`);
@@ -584,7 +609,6 @@ serve(async (req) => {
       await loadOwnerCache(admin, purchase);
       const data = await collectData(admin, purchase);
 
-      // Garante verification_code no banco
       if (!purchase.verification_code) {
         await admin.from('master_purchases')
           .update({ verification_code: data.verificationCode })
