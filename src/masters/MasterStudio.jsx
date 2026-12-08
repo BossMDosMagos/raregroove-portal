@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, CheckCircle2, Disc3, FileAudio, FileText, Image as ImageIcon,
-  Loader2, Save, Trash2, UploadCloud,
+  AlertTriangle, ArrowLeft, CheckCircle2, Disc3, FileAudio, FileText, Image as ImageIcon,
+  Loader2, Save, ShieldCheck, Trash2, UploadCloud,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -51,6 +51,8 @@ const PACKAGE_KINDS = new Set(ASSET_FIELDS.map((f) => f.kind));
 const EMPTY_FORM = {
   title: '', artista: '', genero: '', ano: '', duracao: '',
   preco_licenca: '', preco_exclusiva: '',
+  declared_ai_tool: '',
+  declared_ai_accepted: false,
 };
 
 const toastStyle = {
@@ -61,6 +63,41 @@ function fileSize(bytes) {
   if (!Number.isFinite(bytes)) return '';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+async function sha256File(file) {
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/** Chama a Edge Function de verificação anti-pirataria antes de publicar. */
+async function requestAudioVerification(trackId, b2Key, kind, declaredAiTool, declaredAiAccepted) {
+  const { data: { session } } = await supabase.auth.getSession();
+  const token = session?.access_token;
+  if (!token) throw new Error('Sessão expirada. Entre novamente.');
+
+  const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://hlfirfukbrisfpebaaur.supabase.co'}/functions/v1/master-verify-audio`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      apikey: import.meta.env.VITE_SUPABASE_ANON_KEY || '',
+    },
+    body: JSON.stringify({
+      track_id: trackId,
+      kind,
+      b2_key: b2Key,
+      fingerprint: '', // fingerprint acústico enviado pelo cliente quando disponível (WASM Chromaprint)
+      declared_ai_tool: declaredAiTool,
+      declared_ai_accepted: declaredAiAccepted,
+    }),
+  });
+  const info = await response.json();
+  if (!response.ok) throw new Error(info.message || info.error || `Erro ${response.status}`);
+  return info;
 }
 
 export default function MasterStudio() {
@@ -82,6 +119,8 @@ export default function MasterStudio() {
   const [saving, setSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
   const [saved, setSaved] = useState(false);
+  const [verificationResult, setVerificationResult] = useState(null);
+  const [audioHash, setAudioHash] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -232,8 +271,29 @@ export default function MasterStudio() {
       return;
     }
 
+    if (!form.declared_ai_accepted) {
+      toast.error('Você deve aceitar a responsabilidade autoral da obra antes de publicar.', toastStyle);
+      return;
+    }
+
+    // Calcula SHA-256 do áudio principal no cliente (detecção rápida de duplicata).
+    let calculatedHash = null;
+    if (files.master_wav) {
+      try {
+        calculatedHash = await sha256File(files.master_wav);
+        setAudioHash(calculatedHash);
+      } catch (err) {
+        toast.error('Não foi possível calcular a impressão digital do áudio.', {
+          description: err?.message,
+          style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+        });
+        return;
+      }
+    }
+
     setSaving(true);
     setSaved(false);
+    setVerificationResult(null);
     try {
       const payload = {
         title: titulo,
@@ -243,6 +303,8 @@ export default function MasterStudio() {
         duracao: form.duracao.trim() || null,
         preco_licenca: licenca,
         preco_exclusiva: exclusiva,
+        declared_ai_tool: form.declared_ai_tool.trim() || null,
+        declared_ai_accepted: form.declared_ai_accepted === true,
       };
 
       let currentId = trackId;
@@ -251,7 +313,7 @@ export default function MasterStudio() {
         if (error) throw error;
       } else {
         const { data, error } = await supabase.from('master_tracks')
-          .insert({ ...payload, owner_id: user.id, status: 'disponivel' })
+          .insert({ ...payload, owner_id: user.id, status: 'pendente' })
           .select('id')
           .single();
         if (error) throw error;
@@ -277,6 +339,7 @@ export default function MasterStudio() {
       }
 
       // Arquivos → B2 privado + registro real em master_assets.
+      let masterB2Key = null;
       for (const field of ASSET_FIELDS) {
         const file = files[field.kind];
         if (!file) continue;
@@ -289,8 +352,33 @@ export default function MasterStudio() {
           { onConflict: 'track_id,kind' }
         );
         if (assetError) throw assetError;
+        if (field.kind === 'master_wav') masterB2Key = b2Key;
       }
       setUploadProgress(null);
+
+      // 🛡️ Verificação anti-pirataria automática antes de publicar.
+      // Só executa para o áudio principal (master_wav). Se não houver arquivo novo
+      // (edição sem troca de áudio), mantém o status já gravado.
+      if (masterB2Key) {
+        const verification = await requestAudioVerification(
+          currentId,
+          masterB2Key,
+          'master_wav',
+          form.declared_ai_tool.trim() || null,
+          form.declared_ai_accepted === true
+        );
+        setVerificationResult(verification);
+        if (!verification.approved) {
+          // Rejeitado: não publica. Deixa o status como 'pendente' para o dono corrigir.
+          setSaving(false);
+          const motivo = verification.details?.motivos || verification.reason;
+          toast.error('Master rejeitada pela verificação anti-pirataria.', {
+            description: Array.isArray(motivo) ? motivo.join(' · ') : String(motivo),
+            style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+          });
+          return;
+        }
+      }
 
       const { data: freshAssets } = await supabase.from('master_assets')
         .select('kind, b2_key, checksum').eq('track_id', currentId);
@@ -298,7 +386,7 @@ export default function MasterStudio() {
       setFiles({});
       await refreshMyTracks(user.id);
       setSaved(true);
-      toast.success('Master salva e publicada na vitrine.', toastStyle);
+      toast.success('Master verificada e publicada na vitrine.', toastStyle);
       if (!editId) navigate(`/masters/studio/${currentId}`, { replace: true });
     } catch (err) {
       setUploadProgress(null);
@@ -493,6 +581,69 @@ export default function MasterStudio() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* DECLARAÇÃO DE AUTORIA E IA */}
+          <div className="glass-card rounded-2xl border border-gold-premium/15 p-5 md:p-7">
+            <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5 flex items-center gap-2">
+              <ShieldCheck size={14} /> 4. Declaração de autoria e IA
+            </h2>
+            <div className="space-y-4">
+              <div className="bg-white/[0.02] rounded-xl p-4 border border-white/5">
+                <p className="text-xs text-white/45 leading-relaxed mb-3">
+                  Este fonograma foi gerado com apoio de Inteligência Artificial. Você declara ser o
+                  titular dos direitos desta gravação master e que não utiliza metadados, ISRC ou
+                  áudio de terceiros protegidos por direitos autorais. A verificação automática
+                  analisa impressão digital (SHA-256), metadados embutidos e fingerprinting acústico
+                  antes de publicar.
+                </p>
+                <Field label="Ferramenta de IA utilizada (opcional)">
+                  <input
+                    name="declared_ai_tool"
+                    value={form.declared_ai_tool}
+                    onChange={handleField}
+                    placeholder="Ex.: Suno, Udio, outra ou —"
+                    className={inputClass}
+                  />
+                </Field>
+                <label className="flex items-center gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.declared_ai_accepted === true}
+                    onChange={(e) => setForm((prev) => ({ ...prev, declared_ai_accepted: e.target.checked }))}
+                    className="rounded border-white/30 text-gold-premium focus:ring-gold-premium bg-[#0A0E17] focus:border-gold-premium/50"
+                  />
+                  <span className="text-sm text-white leading-relaxed">
+                    Declaro que sou o autor/titular desta gravação master e assumo a
+                    responsabilidade autoral por seu conteúdo. Entendo que obras identificadas como
+                    cópias de terceiros serão rejeitadas e removidas automaticamente.
+                  </span>
+                </label>
+                {!form.declared_ai_accepted && (
+                  <p className="text-[10px] text-red-400/70 italic">
+                    O aceite é obrigatório para publicar a master.
+                  </p>
+                )}
+              </div>
+              {audioHash && (
+                <div className="flex items-center gap-2 text-[10px] text-emerald-400">
+                  <CheckCircle2 size={13} />
+                  <span>Impressão digital do áudio calculada: {audioHash.slice(0, 16)}…</span>
+                </div>
+              )}
+              {verificationResult && verificationResult.approved && (
+                <div className="flex items-center gap-2 text-[10px] text-emerald-400">
+                  <CheckCircle2 size={13} />
+                  <span>Verificação anti-pirataria aprovada — obra publicada.</span>
+                </div>
+              )}
+              {verificationResult && !verificationResult.approved && (
+                <div className="flex items-center gap-2 text-[10px] text-red-400">
+                  <AlertTriangle size={13} />
+                  <span>Verificação não aprovada — ver o erro acima.</span>
+                </div>
+              )}
             </div>
           </div>
         </section>

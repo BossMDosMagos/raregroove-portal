@@ -11,6 +11,7 @@ import MasterPurchase from './MasterPurchase';
 import MasterAuth, { AuthModal } from './MasterAuth';
 import MasterAccount from './MasterAccount';
 import MasterLicenses from './MasterLicenses';
+import MasterVerify from './MasterVerify';
 import { MasterSessionProvider } from './MasterSessionContext';
 
 /**
@@ -135,6 +136,7 @@ export default function MasterOnApp() {
                 </MasterProtected>
               }
             />
+            <Route path="verificar/:hash" element={<MasterVerify />} />
             <Route path=":id" element={<MasterDetail />} />
             <Route path="*" element={<Navigate to="/masters" replace />} />
           </Routes>

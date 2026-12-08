@@ -1,9 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Calendar, Check, Disc3, Headphones, Music2, Play, ShieldCheck, Tag } from 'lucide-react';
+import {
+  AlertTriangle, ArrowLeft, Calendar, Check, Disc3, Flag, Headphones, Music2, Play, ShieldCheck, Tag,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
 import { formatCurrency, formatDuration, modalidadeLabel } from './utils';
+
+const REPORT_SUSPEND_THRESHOLD = 3;
+
+const toastStyle = {
+  style: { background: '#050505', border: '1px solid #D4AF37', color: '#FFF' },
+};
 
 export default function MasterDetail() {
   const { id } = useParams();
@@ -16,6 +24,10 @@ export default function MasterDetail() {
   const [loading, setLoading] = useState(true);
   const [isLogged, setIsLogged] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportDescription, setReportDescription] = useState('');
+  const [reporting, setReporting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -32,7 +44,7 @@ export default function MasterDetail() {
       setLoading(true);
       const [{ data, error }, termsResult] = await Promise.all([
         supabase.from('master_tracks')
-          .select('id, title, artista, capa, genero, ano, duracao, status, preco_licenca, preco_exclusiva')
+          .select('id, title, artista, capa, genero, ano, duracao, status, preco_licenca, preco_exclusiva, report_count')
           .eq('id', id)
           .maybeSingle(),
         supabase.from('master_license_terms').select('modalidade, versao, texto').order('modalidade'),
@@ -82,6 +94,42 @@ export default function MasterDetail() {
     }
   };
 
+  const handleReport = async (e) => {
+    e.preventDefault();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      navigate(`/login?redirect=/masters/${id}`);
+      return;
+    }
+    if (!reportReason.trim()) {
+      toast.error('Informe o motivo da denúncia.', toastStyle);
+      return;
+    }
+    setReporting(true);
+    try {
+      const { error } = await supabase.from('master_copyright_reports').insert({
+        track_id: id,
+        reporter_id: user.id,
+        reporter_email: user.email || '',
+        reason: reportReason.trim(),
+        description: reportDescription.trim() || null,
+        status: 'aberto',
+      });
+      if (error) throw error;
+      setReporting(false);
+      setReportOpen(false);
+      setReportReason('');
+      setReportDescription('');
+      toast.success('Denúncia registrada. A equipe do estúdio será notificada automaticamente.', toastStyle);
+    } catch (err) {
+      setReporting(false);
+      toast.error('Não foi possível registrar a denúncia.', {
+        description: err?.message,
+        style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+      });
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0A0E17] flex items-center justify-center">
@@ -106,6 +154,7 @@ export default function MasterDetail() {
   }
 
   const sold = track.status === 'vendido';
+  const notAvailable = track.status !== 'disponivel';
 
   return (
     <div className="bg-[#0A0E17] text-white">
@@ -191,22 +240,58 @@ export default function MasterDetail() {
                 <PriceCard
                   modalidade="licenca"
                   price={track.preco_licenca}
-                  disabled={sold}
+                  disabled={notAvailable}
                   onClick={() => navigate(`/masters/checkout/${track.id}?modalidade=licenca`)}
                 />
                 <PriceCard
                   modalidade="exclusiva"
                   price={track.preco_exclusiva}
-                  disabled={sold}
+                  disabled={notAvailable}
                   onClick={() => navigate(`/masters/checkout/${track.id}?modalidade=exclusiva`)}
                 />
               </div>
 
-              {!isLogged && !sold && (
+              {notAvailable && track.status === 'suspenso' && (
+                <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/5 p-3 flex items-start gap-3">
+                  <AlertTriangle size={16} className="text-red-400 shrink-0 mt-0.5" />
+                  <p className="text-sm text-red-300/90 leading-relaxed">
+                    Esta obra está <strong>suspensa</strong> por contestação de direitos autorais e não
+                    está disponível para compra.
+                  </p>
+                </div>
+              )}
+              {notAvailable && track.status === 'rejeitado' && (
+                <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/5 p-3 flex items-start gap-3">
+                  <AlertTriangle size={16} className="text-red-400 shrink-0 mt-0.5" />
+                  <p className="text-sm text-red-300/90 leading-relaxed">
+                    Esta obra foi <strong>rejeitada</strong> pela verificação anti-pirataria e não está
+                    disponível para compra.
+                  </p>
+                </div>
+              )}
+
+              {!isLogged && !notAvailable && (
                 <p className="mt-4 text-xs text-white/40">
                   Para comprar, <Link to={`/login?redirect=/masters/checkout/${track.id}`} className="text-gold-premium underline">entre na sua conta</Link>.
                 </p>
               )}
+
+              {/* DENÚNCIA DE VIOLAÇÃO AUTORAL */}
+              <div className="mt-6 flex items-center gap-2 rounded-xl border border-gold-premium/15 bg-gold-premium/[0.03] p-3">
+                <Flag size={15} className="text-amber-400/80 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setReportOpen(true)}
+                  className="flex items-center gap-1.5 text-xs uppercase tracking-widest text-white/50 hover:text-gold-premium transition-colors"
+                >
+                  Denunciar violação autoral
+                </button>
+                {track.report_count > 0 && (
+                  <span className="ml-auto text-[10px] text-red-400/70 font-bold">
+                    {track.report_count} denúncia{track.report_count > 1 ? 's' : ''} registrada{track.report_count > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
 
               {/* TERMOS */}
               <section className="mt-10">
@@ -237,6 +322,77 @@ export default function MasterDetail() {
           </div>
         </div>
       </main>
+
+      {/* MODAL DE DENÚNCIA */}
+      {reportOpen && (
+        <div className="fixed inset-0 z-[100] bg-[#050505]/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0A0E17] border border-gold-premium/20 rounded-2xl p-6 md:p-8 w-full max-w-md shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-black uppercase tracking-widest text-gold-premium">
+                Denunciar violação autoral
+              </h2>
+              <button
+                type="button"
+                onClick={() => setReportOpen(false)}
+                className="text-white/40 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-white/40 mb-6">
+              Informe por que acredita que esta master viola direitos autorais. A denúncia é
+              analisada automaticamente e pode suspender a obra da vitrine.
+            </p>
+            <form onSubmit={handleReport} className="space-y-3">
+              <div className="space-y-1">
+                <label className="block text-[10px] uppercase tracking-widest text-white/45">
+                  Motivo
+                </label>
+                <select
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg border border-white/10 bg-white/[0.03] text-sm text-white focus:border-gold-premium/50 outline-none"
+                >
+                  <option value="">Escolha o motivo</option>
+                  <option value="copia_nao_autorizada">Cópia não autorizada de obra de terceiros</option>
+                  <option value="isrc_terceiro">ISRC ou metadados de gravação comercial</option>
+                  <option value="sample_nao_declarado">Sample ou trecho não declarado</option>
+                  <option value="letra_plagiada">Letra plagiada de outra obra</option>
+                  <option value="outro">Outro motivo</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[10px] uppercase tracking-widest text-white/45">
+                  Descrição adicional (opcional)
+                </label>
+                <textarea
+                  value={reportDescription}
+                  onChange={(e) => setReportDescription(e.target.value)}
+                  rows={3}
+                  className="w-full px-3 py-2.5 rounded-lg border border-white/10 bg-white/[0.03] text-sm text-white focus:border-gold-premium/50 outline-none"
+                  placeholder="Detalhes que ajudem na análise..."
+                />
+              </div>
+              <div className="flex gap-3 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setReportOpen(false)}
+                  className="flex-1 py-2.5 rounded-lg border border-white/10 text-[10px] font-bold uppercase tracking-widest text-white/40 hover:bg-white/5 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={reporting}
+                  className="flex-1 py-2.5 rounded-lg bg-gold-premium text-[#0A0E17] text-[10px] font-bold uppercase tracking-widest disabled:opacity-50 transition-colors"
+                >
+                  {reporting ? 'Enviando...' : 'Registrar denúncia'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

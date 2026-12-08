@@ -60,8 +60,8 @@ function wrap(text: string, max = 96): string[] {
   return lines;
 }
 
-/** PDF A4 simples, Helvetica/Helvetica-Bold com WinAnsi (acentos pt-BR). */
-function buildPdf(title: string, lines: Line[]): Uint8Array {
+/** PDF A4 estilo cédula: fundo branco, filigrana dourada, borda decorativa, hash + QR + verificação pública. */
+function buildPdf(title: string, lines: Line[], verificationUrl: string): Uint8Array {
   const W = 595, H = 842, LEFT = 52, TOP = H - 62, BOTTOM = 60;
   const pages: Line[][] = [[]];
   let y = TOP;
@@ -96,11 +96,48 @@ function buildPdf(title: string, lines: Line[]): Uint8Array {
   push(f2, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
   objects[4] = f2;
 
+  // ---------- elementos de segurança (filigrana + borda + verificação) ----------
+  const securityStream: number[] = [];
+  const s = (cmd: string) => push(securityStream, cmd);
+
+  // Borda externa dupla (estilo cédula).
+  s('0.72 0.55 0.13 RG'); // dourado
+  s('2 w');
+  s('36 36 m ' + (W - 36) + ' 36 l ' + (W - 36) + ' ' + (H - 36) + ' 36 ' + (H - 36) + ' l 36 ' + (H - 36) + ' l S');
+  s('0.72 0.55 0.13 RG');
+  s('0.5 w');
+  s('42 42 m ' + (W - 42) + ' 42 l ' + (W - 42) + ' ' + (H - 42) + ' 42 ' + (H - 42) + ' l 42 ' + (H - 42) + ' l S');
+
+  // Filigrana repetida "MASTERON STUDIO" na diagonal, dourada bem sutil.
+  s('0.72 0.55 0.13 rg');
+  const wmSize = 24;
+  for (let wx = 60; wx < W - 60; wx += 150) {
+    for (let wy = 120; wy < H - 120; wy += 150) {
+      s('BT /F2 ' + wmSize + ' Tf 0.72 0.55 0.13 rg 1 0 0 -1 ' + wx + ' ' + (H - wy) + ' Tm (' + esc('MASTERON STUDIO') + ') Tj ET');
+    }
+  }
+
+  // Rodapé de verificação (apenas na última página, abaixo do conteúdo).
+  const lastPageLines = pages[pages.length - 1];
+  const lastY = lastPageLines.length ? lastPageLines[lastPageLines.length - 1]._y : TOP;
+  const verifyY = Math.max(lastY - 40, 100);
+
+  s('BT /F1 7 Tf 0.35 0.35 0.35 rg 1 0 0 1 ' + LEFT + ' ' + (verifyY - 14) + ' Tm (' + esc('Verifique a autenticidade deste certificado em: ') + esc(verificationUrl) + ') Tj ET');
+  s('BT /F1 6.5 Tf 0.35 0.35 0.35 rg 1 0 0 1 ' + LEFT + ' ' + (verifyY - 24) + ' Tm (SHA-256 do certificado: ' + esc(verificationUrl.split('/').pop() || '') + ') Tj ET');
+
+  const securityObj: number[] = [];
+  push(securityObj, `<< /Length ${securityStream.length} >>\nstream\n`);
+  securityObj.push(...securityStream);
+  push(securityObj, '\nendstream');
+  objects[contentStart + pages.length] = securityObj;
+
   pages.forEach((pageLines, i) => {
     const page: number[] = [];
+    const resources = i === pages.length - 1
+      ? `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Sec ${contentStart + pages.length} 0 R >> >>`
+      : `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >>`;
     push(page,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] ` +
-      `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentStart + i} 0 R >>`);
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] ` + resources + ` /Contents ${contentStart + i} 0 R >>`);
     objects[pageStart + i] = page;
 
     const stream: number[] = [];
@@ -114,6 +151,10 @@ function buildPdf(title: string, lines: Line[]): Uint8Array {
                     line.color === 'muted' ? '0.35 0.35 0.35' : '0.05 0.05 0.05';
       push(stream,
         `BT ${font} ${size} Tf ${color} rg 1 0 0 1 ${LEFT} ${line._y} Tm (${esc(line.text)}) Tj ET\n`);
+    }
+    // Desenha elementos de segurança apenas na última página.
+    if (i === pages.length - 1) {
+      push(stream, 'q /Sec Do Q\n');
     }
     const content: number[] = [];
     push(content, `<< /Length ${stream.length} >>\nstream\n`);
@@ -313,7 +354,8 @@ serve(async (req) => {
 
       await loadOwnerCache(admin, purchase);
       const data = await collectData(admin, purchase);
-      const pdf = buildPdf('CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data));
+      const verificationUrl = 'https://portalraregroove.com/masters/verificar/' + data.hash;
+      const pdf = buildPdf('CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data), verificationUrl);
       const path = `${purchaseId}/certificado-licenciamento.pdf`;
       const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, pdf, {
         contentType: 'application/pdf', upsert: true,
@@ -356,7 +398,8 @@ serve(async (req) => {
       data.genero = body?.genero || 'Instrumental';
       data.ano = String(body?.ano || new Date().getFullYear());
       data.duracao = body?.duracao || '03:42';
-      const pdf = buildPdf('MODELO — CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data));
+      const verificationUrl = 'https://portalraregroove.com/masters/verificar/' + data.hash;
+      const pdf = buildPdf('MODELO — CERTIFICADO E TERMO DE LICENCIAMENTO', certificateLines(data), verificationUrl);
       return json({ pdf_base64: base64(pdf), filename: 'modelo-certificado-masteron.pdf' });
     }
 
