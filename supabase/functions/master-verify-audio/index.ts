@@ -27,6 +27,28 @@ const ACOUSTID_CLIENT_KEY = Deno.env.get('ACOUSTID_CLIENT_KEY') || 'CDc7WHHZsA';
 const ACOUSTID_LOOKUP_URL = 'https://api.acoustid.org/v2/lookup';
 const ACOUSTID_SCORE_THRESHOLD = Number(Deno.env.get('ACOUSTID_SCORE_THRESHOLD') || '0.60');
 
+// ------------------------------------------------------------------
+// Allowlist de metadados próprios (titular JSO Algorithmics).
+// Terceiros/gravadoras/ISRCs não listados continuam bloqueados.
+// Pode ser estendida por secrets sem alterar o código:
+//   MASTER_ALLOWED_PUBLISHERS=JSO Algorithmics,Outro Selo
+//   MASTER_ALLOWED_ISRC=GX8KD2559676
+//   MASTER_ALLOWED_ISRC_PREFIXES=GX8KD
+// ------------------------------------------------------------------
+function envList(name: string, fallback: string): string[] {
+  return (Deno.env.get(name) || fallback)
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+const ALLOWED_PUBLISHERS = envList('MASTER_ALLOWED_PUBLISHERS', 'JSO Algorithmics')
+  .map((value) => value.toLowerCase());
+const ALLOWED_ISRC_EXACT = envList('MASTER_ALLOWED_ISRC', 'GX8KD2559676')
+  .map((value) => value.toUpperCase());
+const ALLOWED_ISRC_PREFIXES = envList('MASTER_ALLOWED_ISRC_PREFIXES', 'GX8KD')
+  .map((value) => value.toUpperCase());
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -238,34 +260,77 @@ function extractISRC(text: string): string | null {
   return m ? m[0] : null;
 }
 
-// Detecta metadados de faixa comercial / gravadora / ISRC existente
-function detectCommercialMetadata(meta: Record<string, string>): { commercial: boolean; reasons: string[] } {
+// Detecta metadados de faixa comercial / gravadora / ISRC.
+// Metadados do próprio titular (publisher/ISRC allowlist) não bloqueiam.
+function detectCommercialMetadata(meta: Record<string, string>): {
+  commercial: boolean;
+  reasons: string[];
+  authorized: boolean;
+  isrc: string | null;
+  allowed_publisher: boolean;
+  allowed_isrc: boolean;
+} {
   const reasons: string[] = [];
-  const fields = [
+  const rawFields = [
     meta.publisher, meta.copyright, meta.encoder, meta.comment,
     meta.title, meta.artist, meta.album,
-  ].filter(Boolean).join(' ').toLowerCase();
+  ].filter(Boolean).join(' ');
+  const fields = rawFields.toLowerCase();
 
-  // ISRC presente → faixa já cadastrada em agência (provavelmente comercial)
-  const isrc = extractISRC(fields) || extractISRC(meta.isrc || '');
-  if (isrc) {
-    reasons.push(`ISRC detectado nos metadados: ${isrc}`);
+  const isrc = extractISRC(rawFields) || extractISRC(meta.isrc || '');
+  const normalizedIsrc = isrc ? isrc.toUpperCase() : null;
+
+  const publisherText = [meta.publisher, meta.copyright].filter(Boolean).join(' ').toLowerCase();
+  const allowedPublisher = ALLOWED_PUBLISHERS.some((publisher) => publisherText.includes(publisher));
+  const allowedIsrc = Boolean(
+    normalizedIsrc &&
+    (ALLOWED_ISRC_EXACT.includes(normalizedIsrc) ||
+      ALLOWED_ISRC_PREFIXES.some((prefix) => normalizedIsrc.startsWith(prefix)))
+  );
+
+  // ISRC de terceiro continua bloqueado mesmo que o publisher seja conhecido.
+  if (normalizedIsrc && !allowedIsrc) {
+    reasons.push(`ISRC de terceiro detectado nos metadados: ${normalizedIsrc}`);
   }
 
-  // Palavras-chave de gravadora / ripagem comercial
-  const commercialKeywords = [
-    'sony', 'universal', 'warner', 'emi', 'capitol', 'isrc', 'copyright',
-    'exact audio copy', 'eac', 'itunes', 'apple music', 'spotify', 'tidal',
-    'deezer', 'amazon', 'label', 'gravadora', 'all rights reserved',
-    '℗', '© ', 'remastered', 'original recording',
+  // Marcas de gravadora / ripagem comercial: bloqueio sempre.
+  const hardKeywords = [
+    'sony', 'universal', 'warner', 'emi', 'capitol', 'exact audio copy', 'eac',
+    'itunes', 'apple music', 'spotify', 'tidal', 'deezer', 'amazon',
   ];
-  for (const kw of commercialKeywords) {
-    if (fields.includes(kw.toLowerCase())) {
-      reasons.push(`Metadado comercial detectado: ${kw}`);
+  const hasKeyword = (keyword: string) => {
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Palavras curtas exigem limite de palavra para evitar falsos positivos
+    // (ex.: "emi" dentro de "remix").
+    return keyword.length <= 4
+      ? new RegExp(`\\b${escaped}\\b`, 'i').test(fields)
+      : fields.includes(keyword);
+  };
+  for (const keyword of hardKeywords) {
+    if (hasKeyword(keyword)) reasons.push(`Metadado de gravadora/ripagem detectado: ${keyword}`);
+  }
+
+  // Metadados que podem ser legítimos do próprio titular (©, ℗, label etc.).
+  // Só bloqueiam quando não há publisher/ISRC autorizado.
+  const authorized = allowedPublisher || allowedIsrc;
+  if (!authorized) {
+    const softKeywords = [
+      'copyright', 'all rights reserved', 'label', 'gravadora',
+      '℗', '©', 'remastered', 'original recording',
+    ];
+    for (const keyword of softKeywords) {
+      if (fields.includes(keyword)) reasons.push(`Metadado comercial detectado: ${keyword}`);
     }
   }
 
-  return { commercial: reasons.length > 0, reasons };
+  return {
+    commercial: reasons.length > 0,
+    reasons,
+    authorized,
+    isrc: normalizedIsrc,
+    allowed_publisher: allowedPublisher,
+    allowed_isrc: allowedIsrc,
+  };
 }
 
 function parseAudioMetadata(data: Uint8Array): Record<string, string> {
@@ -277,6 +342,22 @@ function parseAudioMetadata(data: Uint8Array): Record<string, string> {
     if (isrc) meta.isrc = isrc;
   }
   return meta;
+}
+
+/**
+ * Remove caracteres de controle (incluindo \u0000) dos metadados.
+ * O Postgres/JSONB rejeita null bytes em texto (erro 22P05), o que
+ * quebrava a gravação de verification_meta em arquivos ID3v1.
+ */
+function sanitizeMetadata(meta: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(meta)) {
+    const text = String(value ?? '')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim();
+    if (text) clean[key] = text;
+  }
+  return clean;
 }
 
 // ------------------------------------------------------------------
@@ -447,7 +528,7 @@ serve(async (req) => {
     // 3) Inspeciona metadados
     const mime = b2Key.toLowerCase().endsWith('.wav') ? 'audio/wav' :
       b2Key.toLowerCase().endsWith('.mp3') ? 'audio/mpeg' : 'application/octet-stream';
-    const meta = parseAudioMetadata(audioBytes);
+    const meta = sanitizeMetadata(parseAudioMetadata(audioBytes));
     const commercial = detectCommercialMetadata(meta);
     const durationSec = estimateDuration(audioBytes, mime);
 
@@ -492,6 +573,14 @@ serve(async (req) => {
       b2_key: b2Key,
       kind,
       commercial_metadata_detected: commercial.commercial,
+      metadata_allowlist: {
+        authorized: commercial.authorized,
+        isrc: commercial.isrc,
+        allowed_publisher: commercial.allowed_publisher,
+        allowed_isrc: commercial.allowed_isrc,
+        allowed_publishers: ALLOWED_PUBLISHERS,
+        allowed_isrc_prefixes: ALLOWED_ISRC_PREFIXES,
+      },
       lyric_duplicate: lyricCheck.duplicate,
       declared_ai_tool: declaredAiTool || null,
       declared_ai_accepted: declaredAiAccepted,

@@ -113,7 +113,7 @@ const VERIFICATION_REASON_LABELS = {
 export default function MasterStudio() {
   const { id: editId } = useParams();
   const navigate = useNavigate();
-  const { user: sessionUser, profile } = useMasterSession();
+  const { user: sessionUser, profile, isStudioAdmin } = useMasterSession();
 
   const [user, setUser] = useState(sessionUser);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -129,6 +129,7 @@ export default function MasterStudio() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
+  const [approving, setApproving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [verificationResult, setVerificationResult] = useState(null);
   const [audioHash, setAudioHash] = useState(null);
@@ -459,6 +460,32 @@ export default function MasterStudio() {
     toast.success('Master excluída.', toastStyle);
   };
 
+  /** Exceção administrativa: publica uma obra pendente/rejeitada sem refazer a análise. */
+  const approveManually = async (targetId = trackId) => {
+    const id = targetId || trackId;
+    if (!isStudioAdmin || !id) return;
+    if (!window.confirm('Aprovar manualmente esta master e publicá-la na vitrine?')) return;
+
+    setApproving(true);
+    try {
+      const { error } = await supabase.rpc('master_admin_approve_track', { p_track_id: id });
+      if (error) throw error;
+      if (id === trackId) {
+        setTrackStatus('disponivel');
+        setSaved(true);
+      }
+      await refreshMyTracks(user.id);
+      toast.success('Master aprovada manualmente e publicada na vitrine.', toastStyle);
+    } catch (err) {
+      toast.error('Não foi possível aprovar manualmente.', {
+        description: err?.message,
+        style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+      });
+    } finally {
+      setApproving(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
@@ -491,7 +518,7 @@ export default function MasterStudio() {
             {editId ? 'Editar master' : 'Cadastrar master'}
           </h1>
           <p className="mt-3 text-sm text-white/45 max-w-2xl">
-            Preencha os dados e envie os arquivos. A obra aparece na vitrine assim que é salva.
+            Preencha os dados e envie os arquivos. A obra é verificada e publicada na vitrine após o envio.
           </p>
         </div>
         <Link to="/masters" className="flex items-center gap-2 text-xs uppercase tracking-widest text-white/45 hover:text-gold-premium">
@@ -699,6 +726,18 @@ export default function MasterStudio() {
               {saving ? 'Salvando...' : editId ? 'Salvar alterações' : 'Publicar master'}
             </button>
 
+            {isStudioAdmin && trackId && ['pendente', 'rejeitado'].includes(trackStatus) && (
+              <button
+                type="button"
+                onClick={approveManually}
+                disabled={approving || saving}
+                className="mt-3 w-full py-3 rounded-xl border border-amber-400/40 bg-amber-400/10 text-[10px] font-black uppercase tracking-widest text-amber-300 hover:bg-amber-400/20 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+              >
+                {approving ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                {approving ? 'Aprovando...' : 'Aprovar manualmente (Dono/Admin)'}
+              </button>
+            )}
+
             {saved && (
               <p className="mt-3 flex items-center gap-2 text-[11px] text-emerald-400">
                 <CheckCircle2 size={14} /> Salva e disponível na vitrine.
@@ -763,6 +802,18 @@ export default function MasterStudio() {
                       <p className="text-xs font-bold truncate">{track.title}</p>
                       <p className="text-[9px] uppercase tracking-widest text-white/35">{track.status}</p>
                     </div>
+                    {isStudioAdmin && ['pendente', 'rejeitado'].includes(track.status) && (
+                      <button
+                        type="button"
+                        onClick={() => approveManually(track.id)}
+                        disabled={approving}
+                        className="text-amber-300/80 hover:text-amber-300 disabled:opacity-50"
+                        title="Aprovar manualmente (Dono/Admin)"
+                        aria-label="Aprovar manualmente"
+                      >
+                        <ShieldCheck size={14} />
+                      </button>
+                    )}
                     <button type="button" onClick={() => navigate(`/masters/studio/${track.id}`)} className="text-[10px] uppercase tracking-widest text-gold-premium hover:text-gold-light">
                       editar
                     </button>
