@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, Disc3, FileAudio, FileText, Image as ImageIcon,
-  Loader2, Save, ShieldCheck, Trash2, UploadCloud,
+  ListMusic, Loader2, Save, ShieldCheck, Trash2, UploadCloud,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -73,6 +73,51 @@ async function sha256File(file) {
     .join('');
 }
 
+const ALBUM_AUDIO_ACCEPT = '.wav,.mp3,.flac,.ogg,.m4a,audio/*';
+const ALBUM_TRACK_STATUS = {
+  pending: { label: 'Na fila', tone: 'text-white/40' },
+  processing: { label: 'Processando', tone: 'text-gold-premium' },
+  published: { label: 'Publicada', tone: 'text-emerald-400' },
+  rejected: { label: 'Não publicada', tone: 'text-red-400' },
+};
+
+function secondsToDuration(total) {
+  if (!Number.isFinite(total) || total <= 0) return null;
+  const seconds = Math.round(total);
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+/** Lê a duração real do áudio no navegador (sem enviar o arquivo). */
+function readAudioDuration(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => finish(secondsToDuration(audio.duration));
+    audio.onerror = () => finish(null);
+    // Alguns navegadores não disparam onerror para metadados corrompidos.
+    window.setTimeout(() => finish(null), 8000);
+    audio.src = url;
+  });
+}
+
+/** Converte "01 - Nome da faixa.mp3" em "Nome da faixa". */
+function titleFromFilename(name) {
+  return String(name || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/^\s*\d{1,3}\s*[-._)\]]\s*/, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** Chama a Edge Function de verificação anti-pirataria antes de publicar. */
 async function requestAudioVerification(trackId, b2Key, kind, declaredAiTool, declaredAiAccepted) {
   const { data: { session } } = await supabase.auth.getSession();
@@ -133,6 +178,11 @@ export default function MasterStudio() {
   const [saved, setSaved] = useState(false);
   const [verificationResult, setVerificationResult] = useState(null);
   const [audioHash, setAudioHash] = useState(null);
+  // Cadastro em lote: obra única (padrão) ou álbum completo.
+  const [createMode, setCreateMode] = useState('single');
+  const [albumEntries, setAlbumEntries] = useState([]);
+  const [albumProgress, setAlbumProgress] = useState(null);
+  const [albumResult, setAlbumResult] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -144,7 +194,7 @@ export default function MasterStudio() {
 
       const [tracksRes, termsRes] = await Promise.all([
         supabase.from('master_tracks')
-          .select('id, title, status, capa, preco_licenca, preco_exclusiva, created_at')
+          .select('id, title, status, capa, preco_licenca, preco_exclusiva, album_id, album_title, track_number, created_at')
           .eq('owner_id', current.id)
           .order('created_at', { ascending: false }),
         supabase.from('master_license_terms').select('modalidade, versao, texto').order('modalidade'),
@@ -210,6 +260,34 @@ export default function MasterStudio() {
     setSaved(false);
   };
 
+  /** Adiciona várias faixas de uma vez e lê duração/título de cada uma. */
+  const handleAlbumFiles = async (e) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (list.length === 0) return;
+
+    const entries = await Promise.all(list.map(async (file, index) => ({
+      key: `${file.name}-${file.size}-${file.lastModified}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      title: titleFromFilename(file.name) || file.name,
+      duration: await readAudioDuration(file),
+      status: 'pending',
+      message: '',
+    })));
+
+    setAlbumEntries((prev) => [...prev, ...entries]);
+    setSaved(false);
+    setAlbumResult(null);
+  };
+
+  const updateAlbumEntry = (key, patch) => {
+    setAlbumEntries((prev) => prev.map((entry) => (entry.key === key ? { ...entry, ...patch } : entry)));
+  };
+
+  const removeAlbumEntry = (key) => {
+    setAlbumEntries((prev) => prev.filter((entry) => entry.key !== key));
+  };
+
   /** Envia direto ao B2 usando URL + token da Edge Function (2 etapas). */
   const uploadToB2 = useCallback(async (file, track, kind, onProgress) => {
     const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://hlfirfukbrisfpebaaur.supabase.co';
@@ -255,22 +333,148 @@ export default function MasterStudio() {
 
   const refreshMyTracks = useCallback(async (uid) => {
     const { data } = await supabase.from('master_tracks')
-      .select('id, title, status, capa, preco_licenca, preco_exclusiva, created_at')
+      .select('id, title, status, capa, preco_licenca, preco_exclusiva, album_id, album_title, track_number, created_at')
       .eq('owner_id', uid)
       .order('created_at', { ascending: false });
     setMyTracks(data || []);
   }, []);
 
+  /**
+   * Publica um álbum completo: cria uma master por faixa, envia cada áudio
+   * ao B2 e roda a verificação anti-pirataria individualmente. O álbum é
+   * apenas o agrupamento (album_id); a venda/checkout continua por faixa.
+   */
+  const publishAlbum = async ({ titulo, artista, licenca, exclusiva }) => {
+    const albumId = crypto.randomUUID();
+    const albumTitle = titulo;
+    const albumArtist = artista;
+    let capaUrl = currentCapa || '';
+
+    setSaving(true);
+    setSaved(false);
+    setAlbumResult(null);
+    setAlbumEntries((prev) => prev.map((entry) => ({ ...entry, status: 'pending', message: 'Na fila' })));
+
+    const results = [];
+    try {
+      // Capa única do álbum (pública, usada por todas as faixas).
+      if (coverFile) {
+        const ext = (coverFile.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        const path = `${user.id}/masters/albums/${albumId}/capa.${ext || 'jpg'}`;
+        const { error: uploadError } = await supabase.storage
+          .from('items-images')
+          .upload(path, coverFile, { upsert: true, contentType: coverFile.type });
+        if (uploadError) throw uploadError;
+        const { data: publicData } = supabase.storage.from('items-images').getPublicUrl(path);
+        capaUrl = publicData?.publicUrl || capaUrl;
+      }
+
+      for (let index = 0; index < albumEntries.length; index += 1) {
+        const entry = albumEntries[index];
+        const trackNumber = index + 1;
+        const trackTitle = entry.title.trim() || `Faixa ${trackNumber}`;
+        setAlbumProgress({ current: trackNumber, total: albumEntries.length, title: trackTitle, stage: 'Criando obra', percent: 0 });
+        updateAlbumEntry(entry.key, { status: 'processing', message: 'Criando obra...' });
+
+        try {
+          const { data, error } = await supabase.from('master_tracks')
+            .insert({
+              owner_id: user.id,
+              title: trackTitle,
+              artista,
+              genero: form.genero.trim() || null,
+              ano: form.ano ? Number(form.ano) : null,
+              duracao: entry.duration || null,
+              preco_licenca: licenca,
+              preco_exclusiva: exclusiva,
+              declared_ai_tool: form.declared_ai_tool.trim() || null,
+              declared_ai_accepted: form.declared_ai_accepted === true,
+              status: 'pendente',
+              capa: capaUrl || null,
+              album_id: albumId,
+              album_title: albumTitle,
+              album_artist: albumArtist,
+              track_number: trackNumber,
+            })
+            .select('id')
+            .single();
+          if (error) throw error;
+          const currentId = data.id;
+
+          setAlbumProgress({ current: trackNumber, total: albumEntries.length, title: trackTitle, stage: 'Enviando áudio', percent: 0 });
+          updateAlbumEntry(entry.key, { status: 'processing', message: 'Enviando áudio...' });
+          const b2Key = await uploadToB2(entry.file, currentId, 'master_wav', (percent) =>
+            setAlbumProgress({ current: trackNumber, total: albumEntries.length, title: trackTitle, stage: 'Enviando áudio', percent })
+          );
+
+          const { error: assetError } = await supabase.from('master_assets').upsert(
+            { track_id: currentId, kind: 'master_wav', b2_key: b2Key, checksum: null },
+            { onConflict: 'track_id,kind' }
+          );
+          if (assetError) throw assetError;
+
+          setAlbumProgress({ current: trackNumber, total: albumEntries.length, title: trackTitle, stage: 'Verificando anti-pirataria', percent: 100 });
+          updateAlbumEntry(entry.key, { status: 'processing', message: 'Verificando anti-pirataria...' });
+          const verification = await requestAudioVerification(
+            currentId,
+            b2Key,
+            'master_wav',
+            form.declared_ai_tool.trim() || null,
+            form.declared_ai_accepted === true
+          );
+
+          if (verification.approved) {
+            updateAlbumEntry(entry.key, { status: 'published', message: 'Publicada na vitrine.' });
+            results.push({ title: trackTitle, ok: true });
+          } else {
+            const motivos = verification.details?.motivos;
+            const motivo = Array.isArray(motivos)
+              ? motivos.join(' · ')
+              : (verification.message || VERIFICATION_REASON_LABELS[verification.reason] || verification.reason);
+            updateAlbumEntry(entry.key, { status: 'rejected', message: motivo || 'Rejeitada pela verificação.' });
+            results.push({ title: trackTitle, ok: false, motivo });
+          }
+        } catch (err) {
+          updateAlbumEntry(entry.key, { status: 'rejected', message: err?.message || 'Falha no envio.' });
+          results.push({ title: trackTitle, ok: false, motivo: err?.message || 'Falha no envio.' });
+        }
+      }
+
+      const published = results.filter((item) => item.ok).length;
+      const failed = results.length - published;
+      setAlbumResult({ albumId, albumTitle, published, failed, items: results });
+      setAlbumEntries([]);
+      setCoverFile(null);
+      setCoverPreview(null);
+      setFiles({});
+      await refreshMyTracks(user.id);
+      if (failed === 0) {
+        toast.success(`${published} faixa(s) publicada(s) na vitrine.`, toastStyle);
+      } else {
+        toast.warning(`${published} publicada(s), ${failed} pendente(s). Veja o resultado abaixo.`, toastStyle);
+      }
+    } catch (err) {
+      toast.error('Não foi possível publicar o álbum.', {
+        description: err?.message,
+        style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+      });
+    } finally {
+      setAlbumProgress(null);
+      setSaving(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!user) return;
 
+    const isAlbumBatch = !editId && createMode === 'album';
     const titulo = form.title.trim();
     const artista = form.artista.trim();
     const licenca = Number(form.preco_licenca);
     const exclusiva = Number(form.preco_exclusiva);
     if (!titulo || !artista) {
-      toast.error('Informe título e artista/crédito da obra.', toastStyle);
+      toast.error(isAlbumBatch ? 'Informe o título do álbum e o artista/crédito.' : 'Informe título e artista/crédito da obra.', toastStyle);
       return;
     }
     if (!(licenca > 0) || !(exclusiva > 0)) {
@@ -278,14 +482,23 @@ export default function MasterStudio() {
       return;
     }
 
-    const hasMasterAsset = ASSET_FIELDS.some(f => f.kind === 'master_wav' && (files[f.kind] || assets.some(a => a.kind === f.kind)));
-    if (!hasMasterAsset) {
-      toast.error('Envie o áudio principal da master.', toastStyle);
+    if (!form.declared_ai_accepted) {
+      toast.error('Você deve aceitar a responsabilidade autoral da obra antes de publicar.', toastStyle);
       return;
     }
 
-    if (!form.declared_ai_accepted) {
-      toast.error('Você deve aceitar a responsabilidade autoral da obra antes de publicar.', toastStyle);
+    if (isAlbumBatch) {
+      if (albumEntries.length === 0) {
+        toast.error('Adicione ao menos uma faixa de áudio para publicar o álbum.', toastStyle);
+        return;
+      }
+      await publishAlbum({ titulo, artista, licenca, exclusiva });
+      return;
+    }
+
+    const hasMasterAsset = ASSET_FIELDS.some(f => f.kind === 'master_wav' && (files[f.kind] || assets.some(a => a.kind === f.kind)));
+    if (!hasMasterAsset) {
+      toast.error('Envie o áudio principal da master.', toastStyle);
       return;
     }
 
@@ -486,6 +699,15 @@ export default function MasterStudio() {
     }
   };
 
+  const isAlbumMode = !editId && createMode === 'album';
+  const changeCreateMode = (mode) => {
+    if (mode === createMode) return;
+    setCreateMode(mode);
+    setSaved(false);
+    setVerificationResult(null);
+    setAlbumResult(null);
+  };
+
   if (loading) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center">
@@ -515,10 +737,12 @@ export default function MasterStudio() {
         <div>
           <p className="text-[10px] uppercase tracking-[0.35em] text-gold-premium/70">MasterOn Studio</p>
           <h1 className="mt-2 text-3xl md:text-5xl font-black uppercase tracking-tight">
-            {editId ? 'Editar master' : 'Cadastrar master'}
+            {editId ? 'Editar master' : isAlbumMode ? 'Publicar álbum' : 'Cadastrar master'}
           </h1>
           <p className="mt-3 text-sm text-white/45 max-w-2xl">
-            Preencha os dados e envie os arquivos. A obra é verificada e publicada na vitrine após o envio.
+            {isAlbumMode
+              ? 'Selecione todas as faixas de uma vez. Cada música é verificada e publicada individualmente na vitrine, agrupada como álbum.'
+              : 'Preencha os dados e envie os arquivos. A obra é verificada e publicada na vitrine após o envio.'}
           </p>
         </div>
         <Link to="/masters" className="flex items-center gap-2 text-xs uppercase tracking-widest text-white/45 hover:text-gold-premium">
@@ -526,16 +750,39 @@ export default function MasterStudio() {
         </Link>
       </div>
 
+      {!editId && (
+        <div className="relative mt-6 inline-flex rounded-xl border border-white/10 bg-white/[0.02] p-1">
+          <button
+            type="button"
+            onClick={() => changeCreateMode('single')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-colors ${
+              !isAlbumMode ? 'bg-gold-premium text-[#0A0E17]' : 'text-white/50 hover:text-white'
+            }`}
+          >
+            <Disc3 size={14} /> Obra única
+          </button>
+          <button
+            type="button"
+            onClick={() => changeCreateMode('album')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-colors ${
+              isAlbumMode ? 'bg-gold-premium text-[#0A0E17]' : 'text-white/50 hover:text-white'
+            }`}
+          >
+            <ListMusic size={14} /> Álbum completo
+          </button>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="relative mt-10 grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* DADOS DA OBRA */}
         <section className="lg:col-span-7 min-w-0 space-y-5">
           <div className="glass-card rounded-2xl border border-gold-premium/15 p-5 md:p-7">
             <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5">
-              1. Informações da master
+              {isAlbumMode ? '1. Informações do álbum' : '1. Informações da master'}
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label="Título da obra" required>
-                <input name="title" value={form.title} onChange={handleField} placeholder="Ex.: Neon Rain" className={inputClass} />
+              <Field label={isAlbumMode ? 'Título do álbum' : 'Título da obra'} required>
+                <input name="title" value={form.title} onChange={handleField} placeholder={isAlbumMode ? 'Ex.: Escadaria Nobre' : 'Ex.: Neon Rain'} className={inputClass} />
               </Field>
               <Field label="Artista / crédito" required>
                 <input name="artista" value={form.artista} onChange={handleField} placeholder="Ex.: MasterOn Studio" className={inputClass} />
@@ -546,9 +793,11 @@ export default function MasterStudio() {
               <Field label="Ano">
                 <input name="ano" type="number" min="1900" max="2100" value={form.ano} onChange={handleField} placeholder="2026" className={inputClass} />
               </Field>
-              <Field label="Duração">
-                <input name="duracao" value={form.duracao} onChange={handleField} placeholder="03:42" className={inputClass} />
-              </Field>
+              {!isAlbumMode && (
+                <Field label="Duração">
+                  <input name="duracao" value={form.duracao} onChange={handleField} placeholder="03:42" className={inputClass} />
+                </Field>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Licença (R$)" required>
                   <input name="preco_licenca" type="number" min="0" step="0.01" value={form.preco_licenca} onChange={handleField} placeholder="49.90" className={inputClass} />
@@ -557,13 +806,18 @@ export default function MasterStudio() {
                   <input name="preco_exclusiva" type="number" min="0" step="0.01" value={form.preco_exclusiva} onChange={handleField} placeholder="890.00" className={inputClass} />
                 </Field>
               </div>
+              {isAlbumMode && (
+                <p className="text-[11px] text-white/35">
+                  Os valores são aplicados a cada faixa individualmente.
+                </p>
+              )}
             </div>
           </div>
 
           {/* CAPA */}
           <div className="glass-card rounded-2xl border border-white/10 p-5 md:p-7">
             <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5 flex items-center gap-2">
-              <ImageIcon size={14} /> 2. Capa da master
+              <ImageIcon size={14} /> {isAlbumMode ? '2. Capa do álbum' : '2. Capa da master'}
             </h2>
             <div className="flex flex-col sm:flex-row gap-5 items-start">
               <div className="w-32 h-32 shrink-0 rounded-xl overflow-hidden border border-gold-premium/20 bg-white/[0.03] flex items-center justify-center">
@@ -589,51 +843,131 @@ export default function MasterStudio() {
           {/* ARQUIVOS */}
           <div className="glass-card rounded-2xl border border-gold-premium/15 p-5 md:p-7">
             <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5 flex items-center gap-2">
-              <UploadCloud size={14} /> 3. Arquivos do pacote
+              <UploadCloud size={14} /> {isAlbumMode ? '3. Faixas do álbum' : '3. Arquivos do pacote'}
             </h2>
-            <div className="space-y-3">
-              {ASSET_FIELDS.map((field) => {
-                const existing = assets.find((a) => a.kind === field.kind);
-                const selected = files[field.kind];
-                const Icon = field.icon;
-                return (
-                  <div key={field.kind} className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-9 h-9 rounded-lg bg-gold-premium/10 flex items-center justify-center text-gold-premium shrink-0">
-                          <Icon size={17} />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold">{field.label}</p>
-                          <p className="text-[11px] text-white/35">{field.hint}</p>
-                        </div>
-                      </div>
-                      <label className="px-3 py-2 rounded-lg border border-gold-premium/30 text-[10px] font-bold uppercase tracking-widest text-gold-premium cursor-pointer hover:bg-gold-premium/10 transition-colors">
-                        {selected ? 'Trocar' : existing ? 'Substituir' : 'Enviar'}
-                        <input type="file" accept={field.accept} onChange={(e) => handleFile(field.kind, e)} className="hidden" />
-                      </label>
+
+            {isAlbumMode ? (
+              <div className="space-y-4">
+                <label className="flex flex-col items-center justify-center gap-2 w-full px-4 py-8 rounded-xl border border-dashed border-gold-premium/30 bg-gold-premium/[0.04] cursor-pointer hover:bg-gold-premium/10 transition-colors text-center">
+                  <ListMusic size={26} className="text-gold-premium" />
+                  <span className="text-sm font-bold text-gold-premium">Selecionar várias faixas de áudio</span>
+                  <span className="text-[11px] text-white/40 max-w-md">
+                    WAV, MP3, FLAC, OGG ou M4A. A ordem selecionada será a ordem das faixas no álbum.
+                  </span>
+                  <input type="file" multiple accept={ALBUM_AUDIO_ACCEPT} onChange={handleAlbumFiles} className="hidden" />
+                </label>
+
+                {albumEntries.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-white/40">
+                      <span>{albumEntries.length} faixa(s) selecionada(s)</span>
+                      <span>{fileSize(albumEntries.reduce((sum, entry) => sum + entry.file.size, 0))}</span>
                     </div>
-                    {(selected || existing) && (
-                      <div className="mt-3 flex items-center gap-3 text-[11px] text-white/45">
-                        <span className="truncate">
-                          {selected ? `${selected.name} (${fileSize(selected.size)})` : existing?.b2_key.split('/').pop()}
-                        </span>
-                        {existing && !selected && (
-                          <button type="button" onClick={() => removeAsset(field.kind)} className="text-red-400/70 hover:text-red-400 flex items-center gap-1">
-                            <Trash2 size={12} /> remover
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {uploadProgress?.kind === field.kind && (
-                      <div className="mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
-                        <div className="h-full bg-gold-premium transition-all" style={{ width: `${uploadProgress.percent}%` }} />
-                      </div>
-                    )}
+                    {albumEntries.map((entry, index) => {
+                      const tone = ALBUM_TRACK_STATUS[entry.status] || ALBUM_TRACK_STATUS.pending;
+                      const locked = entry.status === 'processing' || entry.status === 'published';
+                      return (
+                        <div key={entry.key} className="rounded-xl border border-white/10 bg-white/[0.02] p-3">
+                          <div className="flex items-center gap-3">
+                            <span className="w-7 h-7 rounded-md bg-gold-premium/10 text-gold-premium text-[10px] font-black flex items-center justify-center shrink-0">
+                              {String(index + 1).padStart(2, '0')}
+                            </span>
+                            <input
+                              value={entry.title}
+                              onChange={(e) => updateAlbumEntry(entry.key, { title: e.target.value })}
+                              className="flex-1 min-w-0 px-2.5 py-2 rounded-lg border border-white/10 bg-white/[0.03] text-sm text-white focus:border-gold-premium/50 outline-none disabled:opacity-60"
+                              placeholder={`Faixa ${index + 1}`}
+                              disabled={locked}
+                            />
+                            <span className="text-[10px] text-white/40 tabular-nums shrink-0">{entry.duration || '--:--'}</span>
+                            <button
+                              type="button"
+                              onClick={() => removeAlbumEntry(entry.key)}
+                              disabled={entry.status === 'processing'}
+                              className="text-red-400/70 hover:text-red-400 disabled:opacity-30 shrink-0"
+                              aria-label="Remover faixa"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-2 text-[10px]">
+                            <span className={tone.tone}>
+                              {tone.label}
+                              {entry.message && entry.status !== 'pending' ? ` — ${entry.message}` : ''}
+                            </span>
+                            <span className="text-white/30 truncate max-w-[45%]">
+                              {entry.file.name} · {fileSize(entry.file.size)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
-            </div>
+                )}
+
+                {albumProgress && (
+                  <div className="rounded-xl border border-gold-premium/20 bg-gold-premium/[0.04] p-3">
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-gold-premium">
+                      <span>{albumProgress.stage} · faixa {albumProgress.current}/{albumProgress.total}</span>
+                      <span>{albumProgress.percent}%</span>
+                    </div>
+                    <p className="mt-1 text-xs text-white/60 truncate">{albumProgress.title}</p>
+                    <div className="mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
+                      <div className="h-full bg-gold-premium transition-all" style={{ width: `${albumProgress.percent}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-white/35">
+                  Cada faixa é verificada e publicada individualmente. Depois de publicar, você pode editar
+                  uma faixa para adicionar instrumental, prévia e letra.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {ASSET_FIELDS.map((field) => {
+                  const existing = assets.find((a) => a.kind === field.kind);
+                  const selected = files[field.kind];
+                  const Icon = field.icon;
+                  return (
+                    <div key={field.kind} className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-9 h-9 rounded-lg bg-gold-premium/10 flex items-center justify-center text-gold-premium shrink-0">
+                            <Icon size={17} />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold">{field.label}</p>
+                            <p className="text-[11px] text-white/35">{field.hint}</p>
+                          </div>
+                        </div>
+                        <label className="px-3 py-2 rounded-lg border border-gold-premium/30 text-[10px] font-bold uppercase tracking-widest text-gold-premium cursor-pointer hover:bg-gold-premium/10 transition-colors">
+                          {selected ? 'Trocar' : existing ? 'Substituir' : 'Enviar'}
+                          <input type="file" accept={field.accept} onChange={(e) => handleFile(field.kind, e)} className="hidden" />
+                        </label>
+                      </div>
+                      {(selected || existing) && (
+                        <div className="mt-3 flex items-center gap-3 text-[11px] text-white/45">
+                          <span className="truncate">
+                            {selected ? `${selected.name} (${fileSize(selected.size)})` : existing?.b2_key.split('/').pop()}
+                          </span>
+                          {existing && !selected && (
+                            <button type="button" onClick={() => removeAsset(field.kind)} className="text-red-400/70 hover:text-red-400 flex items-center gap-1">
+                              <Trash2 size={12} /> remover
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {uploadProgress?.kind === field.kind && (
+                        <div className="mt-2 h-1 rounded-full bg-white/10 overflow-hidden">
+                          <div className="h-full bg-gold-premium transition-all" style={{ width: `${uploadProgress.percent}%` }} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* DECLARAÇÃO DE AUTORIA E IA */}
@@ -644,11 +978,11 @@ export default function MasterStudio() {
             <div className="space-y-4">
               <div className="bg-white/[0.02] rounded-xl p-4 border border-white/5">
                 <p className="text-xs text-white/45 leading-relaxed mb-3">
-                  Este fonograma foi gerado com apoio de Inteligência Artificial. Você declara ser o
-                  titular dos direitos desta gravação master e que não utiliza metadados, ISRC ou
-                  áudio de terceiros protegidos por direitos autorais. A verificação automática
-                  analisa impressão digital (SHA-256), metadados embutidos e fingerprinting acústico
-                  antes de publicar.
+                  {isAlbumMode
+                    ? 'Todas as faixas deste álbum foram geradas com apoio de Inteligência Artificial. Você declara ser o titular dos direitos de cada gravação master e que não utiliza metadados, ISRC ou áudio de terceiros protegidos por direitos autorais.'
+                    : 'Este fonograma foi gerado com apoio de Inteligência Artificial. Você declara ser o titular dos direitos desta gravação master e que não utiliza metadados, ISRC ou áudio de terceiros protegidos por direitos autorais.'}{' '}
+                  A verificação automática analisa impressão digital (SHA-256), metadados embutidos e
+                  fingerprinting acústico antes de publicar cada faixa.
                 </p>
                 <Field label="Ferramenta de IA utilizada (opcional)">
                   <input
@@ -707,14 +1041,21 @@ export default function MasterStudio() {
           <div className="glass-card rounded-2xl border border-gold-premium/20 p-5 md:p-7">
             <h2 className="text-xs font-black uppercase tracking-[0.25em] text-gold-premium mb-5">Resumo</h2>
             <div className="space-y-2 text-xs text-white/50">
-              <div className="flex justify-between"><span>Obra</span><span className="text-white/85 truncate max-w-[60%]">{form.title || '—'}</span></div>
+              <div className="flex justify-between"><span>{isAlbumMode ? 'Álbum' : 'Obra'}</span><span className="text-white/85 truncate max-w-[60%]">{form.title || '—'}</span></div>
               <div className="flex justify-between"><span>Crédito</span><span className="text-white/85 truncate max-w-[60%]">{form.artista || '—'}</span></div>
               <div className="flex justify-between"><span>{modalidadeLabel('licenca')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_licenca || 0)}</span></div>
               <div className="flex justify-between"><span>{modalidadeLabel('exclusiva')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_exclusiva || 0)}</span></div>
-              <div className="flex justify-between">
-                <span>Arquivos no pacote</span>
-                <span className="text-white/85">{assets.filter((a) => PACKAGE_KINDS.has(a.kind)).length}/{ASSET_FIELDS.length}</span>
-              </div>
+              {isAlbumMode ? (
+                <div className="flex justify-between">
+                  <span>Faixas selecionadas</span>
+                  <span className="text-white/85">{albumEntries.length}</span>
+                </div>
+              ) : (
+                <div className="flex justify-between">
+                  <span>Arquivos no pacote</span>
+                  <span className="text-white/85">{assets.filter((a) => PACKAGE_KINDS.has(a.kind)).length}/{ASSET_FIELDS.length}</span>
+                </div>
+              )}
             </div>
 
             <button
@@ -723,7 +1064,9 @@ export default function MasterStudio() {
               className="mt-6 w-full py-4 rounded-xl bg-gold-premium text-[#0A0E17] text-xs font-black uppercase tracking-widest hover:bg-gold-light disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
             >
               {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-              {saving ? 'Salvando...' : editId ? 'Salvar alterações' : 'Publicar master'}
+              {saving
+                ? (isAlbumMode ? 'Publicando álbum...' : 'Salvando...')
+                : editId ? 'Salvar alterações' : isAlbumMode ? `Publicar álbum (${albumEntries.length})` : 'Publicar master'}
             </button>
 
             {isStudioAdmin && trackId && ['pendente', 'rejeitado'].includes(trackStatus) && (
@@ -743,6 +1086,41 @@ export default function MasterStudio() {
                 <CheckCircle2 size={14} /> Salva e disponível na vitrine.
               </p>
             )}
+
+            {albumResult && (
+              <div className="mt-4 rounded-xl border border-gold-premium/20 bg-white/[0.02] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] uppercase tracking-widest text-gold-premium">Resultado do álbum</p>
+                  <span className="text-[10px] text-white/45">
+                    {albumResult.published} publicada(s) · {albumResult.failed} pendente(s)
+                  </span>
+                </div>
+                <div className="mt-2 space-y-1.5 max-h-44 overflow-auto pr-1">
+                  {albumResult.items.map((item, index) => (
+                    <div key={`${item.title}-${index}`} className="flex items-start gap-2 text-[11px]">
+                      {item.ok ? (
+                        <CheckCircle2 size={12} className="text-emerald-400 mt-0.5 shrink-0" />
+                      ) : (
+                        <AlertTriangle size={12} className="text-red-400 mt-0.5 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-white/70 truncate">{item.title}</p>
+                        {!item.ok && <p className="text-red-400/70 leading-snug">{item.motivo}</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {albumResult.published > 0 && (
+                  <Link
+                    to={`/masters/album/${albumResult.albumId}`}
+                    className="mt-3 block text-center text-[10px] uppercase tracking-widest text-gold-premium hover:text-gold-light"
+                  >
+                    Ver álbum na vitrine →
+                  </Link>
+                )}
+              </div>
+            )}
+
             {trackId && (
               <Link to={`/masters/${trackId}`} className="mt-3 block text-center text-[10px] uppercase tracking-widest text-white/40 hover:text-gold-premium">
                 Ver página da master →
@@ -800,7 +1178,11 @@ export default function MasterStudio() {
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold truncate">{track.title}</p>
-                      <p className="text-[9px] uppercase tracking-widest text-white/35">{track.status}</p>
+                      <p className="text-[9px] uppercase tracking-widest text-white/35 truncate">
+                        {track.status}
+                        {track.album_title ? ` · ${track.album_title}` : ''}
+                        {track.track_number ? ` · faixa ${track.track_number}` : ''}
+                      </p>
                     </div>
                     {isStudioAdmin && ['pendente', 'rejeitado'].includes(track.status) && (
                       <button

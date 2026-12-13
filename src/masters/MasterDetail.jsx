@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
-  AlertTriangle, ArrowLeft, Calendar, Check, Disc3, Flag, Headphones, Music2, Play, ShieldCheck, Tag,
+  AlertTriangle, ArrowLeft, Calendar, Check, Disc3, Flag, Headphones, ListMusic, Music2, Play, ShieldCheck, Tag,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '../lib/supabase';
@@ -19,6 +19,7 @@ export default function MasterDetail() {
   const audioRef = useRef(null);
 
   const [track, setTrack] = useState(null);
+  const [albumTracks, setAlbumTracks] = useState([]);
   const [terms, setTerms] = useState([]);
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -44,7 +45,7 @@ export default function MasterDetail() {
       setLoading(true);
       const [{ data, error }, termsResult] = await Promise.all([
         supabase.from('master_tracks')
-          .select('id, title, artista, capa, genero, ano, duracao, status, preco_licenca, preco_exclusiva, report_count')
+          .select('id, title, artista, capa, genero, ano, duracao, status, preco_licenca, preco_exclusiva, report_count, album_id, album_title, album_artist, track_number')
           .eq('id', id)
           .maybeSingle(),
         supabase.from('master_license_terms').select('modalidade, versao, texto').order('modalidade'),
@@ -61,6 +62,23 @@ export default function MasterDetail() {
     })();
     return () => { active = false; };
   }, [id]);
+
+  // Faixas irmãs quando a master pertence a um álbum.
+  useEffect(() => {
+    if (!track?.album_id) {
+      setAlbumTracks([]);
+      return;
+    }
+    let active = true;
+    (async () => {
+      const { data } = await supabase.from('master_tracks')
+        .select('id, title, track_number, duracao, status')
+        .eq('album_id', track.album_id)
+        .order('track_number', { ascending: true });
+      if (active) setAlbumTracks(data || []);
+    })();
+    return () => { active = false; };
+  }, [track?.album_id]);
 
   // Prévia: URL assinada curta, somente kind preview_mp3.
   useEffect(() => {
@@ -229,6 +247,16 @@ export default function MasterDetail() {
               </h1>
               <p className="mt-3 text-lg text-white/55">{track.artista}</p>
 
+              {track.album_title && (
+                <Link
+                  to={`/masters/album/${track.album_id}`}
+                  className="mt-2 inline-flex items-center gap-2 text-[11px] uppercase tracking-widest text-gold-premium/80 hover:text-gold-premium transition-colors"
+                >
+                  <ListMusic size={13} />
+                  {track.album_title}{track.track_number ? ` · faixa ${track.track_number}` : ''}
+                </Link>
+              )}
+
               <div className="flex flex-wrap gap-2 mt-6">
                 {track.genero && <Badge icon={<Tag size={12} />}>{track.genero}</Badge>}
                 {track.ano && <Badge icon={<Calendar size={12} />}>{track.ano}</Badge>}
@@ -310,6 +338,46 @@ export default function MasterDetail() {
                   ))}
                 </div>
               </section>
+
+              {albumTracks.length > 1 && track.album_id && (
+                <section className="mt-8">
+                  <div className="flex items-center justify-between gap-3 mb-3">
+                    <h2 className="text-xs font-black uppercase tracking-[0.3em] text-gold-premium">
+                      Faixas deste álbum
+                    </h2>
+                    <Link
+                      to={`/masters/album/${track.album_id}`}
+                      className="text-[10px] uppercase tracking-widest text-white/45 hover:text-gold-premium transition-colors"
+                    >
+                      Ver álbum →
+                    </Link>
+                  </div>
+                  <div className="glass-card rounded-xl border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
+                    {albumTracks.map((item) => {
+                      const current = item.id === track.id;
+                      return (
+                        <Link
+                          key={item.id}
+                          to={`/masters/${item.id}`}
+                          className={`flex items-center gap-3 px-4 py-3 hover:bg-white/[0.03] transition-colors ${
+                            current ? 'bg-gold-premium/[0.05]' : ''
+                          }`}
+                        >
+                          <span className="w-6 text-center text-[10px] font-black text-gold-premium/70 tabular-nums shrink-0">
+                            {String(item.track_number || 0).padStart(2, '0')}
+                          </span>
+                          <p className={`text-sm truncate flex-1 ${current ? 'text-gold-premium font-bold' : 'text-white/75'}`}>
+                            {item.title}
+                          </p>
+                          <span className="text-[10px] uppercase tracking-widest text-white/35 shrink-0">
+                            {item.status === 'disponivel' ? formatDuration(item.duracao) : 'indisponível'}
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
               <div className="mt-8 flex items-start gap-3 rounded-xl border border-gold-premium/15 bg-gold-premium/[0.04] p-4">
                 <Check size={16} className="text-gold-premium mt-0.5 shrink-0" />

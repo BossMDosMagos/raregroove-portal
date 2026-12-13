@@ -37,7 +37,7 @@ export default function MastersVitrine() {
       setLoading(true);
       const { data, error: err } = await supabase
         .from('master_tracks')
-        .select('id, title, artista, capa, genero, ano, duracao, preco_licenca, preco_exclusiva, status')
+        .select('id, title, artista, capa, genero, ano, duracao, preco_licenca, preco_exclusiva, status, album_id, album_title, track_number')
         .eq('status', 'disponivel')
         .order('created_at', { ascending: false });
       if (!active) return;
@@ -118,6 +118,11 @@ export default function MastersVitrine() {
                   <div className="transition-transform duration-500 group-hover:scale-[1.03]">
                     <Cover track={track} />
                   </div>
+                  {track.album_title && (
+                    <span className="absolute top-3 left-3 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
+                      Álbum
+                    </span>
+                  )}
                   <span className="absolute top-3 right-3 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
                     Disponível
                   </span>
@@ -128,6 +133,11 @@ export default function MastersVitrine() {
                     {track.title}
                   </h2>
                   <p className="text-xs text-white/45 mt-1 truncate">{track.artista}</p>
+                  {track.album_title && (
+                    <p className="mt-1 text-[10px] uppercase tracking-widest text-gold-premium/70 truncate">
+                      Álbum: {track.album_title}{track.track_number ? ` · faixa ${track.track_number}` : ''}
+                    </p>
+                  )}
                   <div className="flex flex-wrap gap-2 mt-3">
                     {track.genero && (
                       <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">

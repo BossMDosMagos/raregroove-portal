@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase';
 import MastersHeader from './MastersHeader';
 import MastersVitrine from './MastersVitrine';
 import MasterDetail from './MasterDetail';
+import MasterAlbum from './MasterAlbum';
 import MasterStudio from './MasterStudio';
 import MasterCheckout from './MasterCheckout';
 import MasterPurchase from './MasterPurchase';
@@ -137,6 +138,7 @@ export default function MasterOnApp() {
             />
             <Route path="verificar-certificado/:code" element={<MasterVerify />} />
             <Route path="verificar/:hash" element={<MasterVerify />} />
+            <Route path="album/:albumId" element={<MasterAlbum />} />
             <Route path=":id" element={<MasterDetail />} />
             <Route path="*" element={<Navigate to="/masters" replace />} />
           </Routes>
