@@ -95,10 +95,20 @@ async function requestAudioVerification(trackId, b2Key, kind, declaredAiTool, de
       declared_ai_accepted: declaredAiAccepted,
     }),
   });
-  const info = await response.json();
+  const info = await response.json().catch(() => ({}));
+  // Rejeições de verificação vêm com ok=false/rejected=true (HTTP 400).
+  // Devolvemos o corpo para o chamador exibir o motivo real ao usuário.
+  if (info.rejected) return info;
   if (!response.ok) throw new Error(info.message || info.error || `Erro ${response.status}`);
   return info;
 }
+
+const VERIFICATION_REASON_LABELS = {
+  audio_duplicado: 'Este áudio já está cadastrado em outra master.',
+  metadados_comerciais: 'O arquivo contém metadados de faixa comercial (gravadora/ISRC/copyright).',
+  obra_fonografica_cadastrada: 'Este fonograma já foi identificado em base pública (AcoustID).',
+  erro_interno: 'Falha interna na verificação. Tente novamente.',
+};
 
 export default function MasterStudio() {
   const { id: editId } = useParams();
@@ -111,6 +121,7 @@ export default function MasterStudio() {
   const [coverFile, setCoverFile] = useState(null);
   const [coverPreview, setCoverPreview] = useState(null);
   const [trackId, setTrackId] = useState(editId || null);
+  const [trackStatus, setTrackStatus] = useState(null);
   const [assets, setAssets] = useState([]);
   const [currentCapa, setCurrentCapa] = useState('');
   const [myTracks, setMyTracks] = useState([]);
@@ -165,6 +176,7 @@ export default function MasterStudio() {
           preco_exclusiva: String(track.preco_exclusiva ?? ''),
         });
         setTrackId(track.id);
+        setTrackStatus(track.status || null);
         setCurrentCapa(track.capa || '');
       }
       setAssets(assetsRes.data || []);
@@ -357,27 +369,36 @@ export default function MasterStudio() {
       setUploadProgress(null);
 
       // 🛡️ Verificação anti-pirataria automática antes de publicar.
-      // Só executa para o áudio principal (master_wav). Se não houver arquivo novo
-      // (edição sem troca de áudio), mantém o status já gravado.
-      if (masterB2Key) {
+      // Executa sempre que houver áudio novo OU quando a obra ainda está pendente
+      // (ex.: tentativa anterior falhou). Obras já publicadas sem troca de áudio
+      // não precisam ser reenviadas à verificação.
+      const existingMasterKey = assets.find((a) => a.kind === 'master_wav')?.b2_key || null;
+      const verificationKey = masterB2Key || existingMasterKey;
+      const mustVerify = Boolean(verificationKey) && (Boolean(masterB2Key) || trackStatus === 'pendente');
+
+      if (mustVerify) {
         const verification = await requestAudioVerification(
           currentId,
-          masterB2Key,
+          verificationKey,
           'master_wav',
           form.declared_ai_tool.trim() || null,
           form.declared_ai_accepted === true
         );
         setVerificationResult(verification);
         if (!verification.approved) {
-          // Rejeitado: não publica. Deixa o status como 'pendente' para o dono corrigir.
+          // Rejeitado: não publica. Mantém o status como 'pendente' para o dono corrigir.
           setSaving(false);
-          const motivo = verification.details?.motivos || verification.reason;
-          toast.error('Master rejeitada pela verificação anti-pirataria.', {
-            description: Array.isArray(motivo) ? motivo.join(' · ') : String(motivo),
+          const motivos = verification.details?.motivos;
+          const motivo = Array.isArray(motivos)
+            ? motivos.join(' · ')
+            : (verification.message || VERIFICATION_REASON_LABELS[verification.reason] || verification.reason);
+          toast.error('Master não publicada pela verificação anti-pirataria.', {
+            description: String(motivo || 'Verifique o arquivo e tente novamente.'),
             style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
           });
           return;
         }
+        setTrackStatus('disponivel');
       }
 
       const { data: freshAssets } = await supabase.from('master_assets')
@@ -386,7 +407,10 @@ export default function MasterStudio() {
       setFiles({});
       await refreshMyTracks(user.id);
       setSaved(true);
-      toast.success('Master verificada e publicada na vitrine.', toastStyle);
+      toast.success(
+        mustVerify ? 'Master verificada e publicada na vitrine.' : 'Master atualizada.',
+        toastStyle
+      );
       if (!editId) navigate(`/masters/studio/${currentId}`, { replace: true });
     } catch (err) {
       setUploadProgress(null);
@@ -426,6 +450,7 @@ export default function MasterStudio() {
     if (targetId === trackId) {
       navigate('/masters/studio', { replace: true });
       setTrackId(null);
+      setTrackStatus(null);
       setForm(EMPTY_FORM);
       setAssets([]);
       setCurrentCapa('');

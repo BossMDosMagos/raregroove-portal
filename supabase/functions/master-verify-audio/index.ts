@@ -154,9 +154,9 @@ function parseID3v2(data: Uint8Array): Record<string, string> {
     } else {
       frameSize = (frameSizeRaw[0] << 24) | (frameSizeRaw[1] << 16) | (frameSizeRaw[2] << 8) | frameSizeRaw[3];
     }
-    const frameStart = offset + 10 + (major >= 4 ? 0 : 0); // após header + size + flags (2 bytes p/ v2.3+)
-    const flags = major >= 3 ? 2 : 0;
-    const contentStart = offset + 10 + flags;
+    // Cabeçalho do frame = 4 bytes (ID) + 4 bytes (tamanho) + 2 bytes (flags).
+    // O conteúdo começa imediatamente depois dos 10 bytes do cabeçalho.
+    const contentStart = offset + 10;
     const contentEnd = Math.min(tagEnd, contentStart + frameSize);
     const content = data.subarray(contentStart, contentEnd);
 
@@ -348,8 +348,8 @@ function estimateDuration(data: Uint8Array, mime: string): number {
     }
     return 180;
   }
-  // MP3/outros: estima 1 MB ≈ 1 minuto a 128 kbps (conservador)
-  return Math.max(1, Math.round(data.length / 160000));
+  // MP3/outros: 128 kbps ≈ 16.000 bytes por segundo (aproximação conservadora)
+  return Math.max(1, Math.round(data.length / 16000));
 }
 
 // ------------------------------------------------------------------
@@ -493,8 +493,8 @@ serve(async (req) => {
       kind,
       commercial_metadata_detected: commercial.commercial,
       lyric_duplicate: lyricCheck.duplicate,
-      declared_ai_tool,
-      declared_ai_accepted,
+      declared_ai_tool: declaredAiTool || null,
+      declared_ai_accepted: declaredAiAccepted,
       status: 'aprovado',
     };
 
@@ -503,12 +503,14 @@ serve(async (req) => {
       .update({
         audio_sha256: sha256,
         verification_meta: verificationMeta,
-        declared_ai_tool: declared_ai_tool || null,
-        declared_ai_accepted,
+        declared_ai_tool: declaredAiTool || null,
+        declared_ai_accepted: declaredAiAccepted,
         status: 'disponivel', // publica diretamente — sem fila manual
       })
       .eq('id', trackId)
-      .eq('status', 'pendente'); // só publica se estava pendente (evita sobrescrever obra já vendida)
+      // Publica obras pendentes e republica obras disponíveis com áudio novo.
+      // Nunca altera obras vendidas (exclusiva) ou suspensas/rejeitadas.
+      .in('status', ['pendente', 'disponivel']);
 
     if (updateError) throw updateError;
 
