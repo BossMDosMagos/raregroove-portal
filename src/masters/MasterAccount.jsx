@@ -78,7 +78,7 @@ export default function MasterAccount() {
         <div className="mt-6 flex items-start gap-3 rounded-xl border border-gold-premium/20 bg-gold-premium/[0.05] p-4">
           <ShieldCheck size={16} className="text-gold-premium mt-0.5 shrink-0" />
           <p className="text-xs text-white/50 leading-relaxed">
-            Conta Titular / Administradora do estúdio. Você pode cadastrar e editar masters e pré-visualizar o modelo do certificado.
+            Conta Titular / Administradora do estúdio. Além do cadastro normal de masters, você pode pré-visualizar o modelo do certificado.
           </p>
         </div>
       )}

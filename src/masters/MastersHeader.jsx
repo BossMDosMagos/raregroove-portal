@@ -5,7 +5,7 @@ import { useMasterSession } from './MasterSessionContext';
 
 /** Cabeçalho exclusivo do MasterOn Studio — sem links para o outro portal. */
 export default function MastersHeader() {
-  const { user, profile, isStudioAdmin, openAuth, logout } = useMasterSession();
+  const { user, profile, openAuth, logout } = useMasterSession();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const nome = profile?.full_name || user?.email?.split('@')[0] || 'Minha conta';
@@ -35,7 +35,7 @@ export default function MastersHeader() {
             Vitrine
           </Link>
 
-          {isStudioAdmin && (
+          {user && (
             <Link
               to="/masters/studio"
               className="flex items-center gap-1.5 text-[10px] md:text-xs font-bold uppercase tracking-widest text-gold-premium/80 hover:text-gold-premium transition-colors"
@@ -91,15 +91,13 @@ export default function MastersHeader() {
                   >
                     <UserRound size={14} /> Meu Cadastro
                   </Link>
-                  {isStudioAdmin && (
-                    <Link
-                      to="/masters/studio"
-                      onClick={() => setMenuOpen(false)}
-                      className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-white/65 hover:bg-gold-premium/10 hover:text-gold-premium"
-                    >
-                      <PlusCircle size={14} /> Estúdio
-                    </Link>
-                  )}
+                  <Link
+                    to="/masters/studio"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-white/65 hover:bg-gold-premium/10 hover:text-gold-premium"
+                  >
+                    <PlusCircle size={14} /> Estúdio
+                  </Link>
                   <button
                     type="button"
                     onClick={() => { setMenuOpen(false); logout?.(); }}

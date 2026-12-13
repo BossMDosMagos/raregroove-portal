@@ -19,7 +19,7 @@ import { MasterSessionProvider } from './MasterSessionContext';
  * A casca, a navegação e a sessão vivem aqui; nenhum componente do
  * marketplace (Navbar/CartDrawer) é renderizado nestas rotas.
  */
-function MasterProtected({ user, ready, adminOnly, isStudioAdmin, children }) {
+function MasterProtected({ user, ready, children }) {
   const location = useLocation();
   if (!ready) {
     return (
@@ -32,7 +32,6 @@ function MasterProtected({ user, ready, adminOnly, isStudioAdmin, children }) {
     const target = `${location.pathname}${location.search}`;
     return <Navigate to={`/masters/auth?redirect=${encodeURIComponent(target)}`} replace />;
   }
-  if (adminOnly && !isStudioAdmin) return <Navigate to="/masters" replace />;
   return children;
 }
 
@@ -97,7 +96,7 @@ export default function MasterOnApp() {
             <Route
               path="studio"
               element={
-                <MasterProtected user={user} ready={authReady} adminOnly isStudioAdmin={isStudioAdmin}>
+                <MasterProtected user={user} ready={authReady}>
                   <MasterStudio />
                 </MasterProtected>
               }
@@ -105,7 +104,7 @@ export default function MasterOnApp() {
             <Route
               path="studio/:id"
               element={
-                <MasterProtected user={user} ready={authReady} adminOnly isStudioAdmin={isStudioAdmin}>
+                <MasterProtected user={user} ready={authReady}>
                   <MasterStudio />
                 </MasterProtected>
               }

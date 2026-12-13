@@ -448,7 +448,7 @@ export default function MasterStudio() {
         <Disc3 size={40} className="mx-auto text-gold-premium/50 mb-4" />
         <h1 className="text-2xl font-black uppercase">Estúdio restrito</h1>
         <p className="text-sm text-white/45 mt-2">Entre na sua conta para cadastrar masters.</p>
-        <Link to="/login?redirect=/masters/studio" className="inline-block mt-6 text-xs uppercase tracking-widest text-gold-premium underline">
+        <Link to="/masters/auth?redirect=%2Fmasters%2Fstudio" className="inline-block mt-6 text-xs uppercase tracking-widest text-gold-premium underline">
           Entrar
         </Link>
       </div>
