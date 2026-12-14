@@ -1,15 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Crown, Disc3, Headphones, Music2, Sparkles } from 'lucide-react';
+import { Crown, Disc3, Headphones, ListMusic, Music2, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { formatCurrency, formatDuration } from './utils';
 
-function Cover({ track }) {
-  if (track.capa) {
+function Cover({ capa, title }) {
+  if (capa) {
     return (
       <img
-        src={track.capa}
-        alt={`Capa de ${track.title}`}
+        src={capa}
+        alt={`Capa de ${title}`}
         className="w-full aspect-square object-cover rounded-2xl border border-gold-premium/20"
         loading="lazy"
       />
@@ -26,6 +26,205 @@ function Cover({ track }) {
   );
 }
 
+function durationSeconds(value) {
+  if (!value) return 0;
+  const parts = String(value).trim().split(':').map(Number);
+  if (parts.some((part) => !Number.isFinite(part))) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+function licensePrice(track) {
+  const price = Number(track?.preco_licenca);
+  return Number.isFinite(price) && price >= 0 ? price : Infinity;
+}
+
+/**
+ * A vitrine mostra uma capa por álbum. As faixas de um mesmo album_id
+ * são agrupadas e continuam disponíveis (com licença própria) dentro
+ * da página do álbum — nunca espalhadas como cards individuais.
+ */
+function buildVitrineItems(tracks) {
+  const albums = new Map();
+  const items = [];
+
+  for (const track of tracks) {
+    const latest = Date.parse(track.created_at) || 0;
+    const isAlbumTrack = Boolean(track.album_id && track.album_title);
+
+    if (!isAlbumTrack) {
+      items.push({ type: 'track', key: track.id, track, latest });
+      continue;
+    }
+
+    const existing = albums.get(track.album_id);
+    if (existing) {
+      existing.tracks.push(track);
+      existing.latest = Math.max(existing.latest, latest);
+      existing.minPrice = Math.min(existing.minPrice, licensePrice(track));
+      existing.totalSeconds += durationSeconds(track.duracao);
+      if (!existing.capa && track.capa) existing.capa = track.capa;
+      if (!existing.genero && track.genero) existing.genero = track.genero;
+      if (!existing.ano && track.ano) existing.ano = track.ano;
+      continue;
+    }
+
+    const album = {
+      type: 'album',
+      key: `album-${track.album_id}`,
+      albumId: track.album_id,
+      title: track.album_title,
+      artist: track.album_artist || track.artista,
+      capa: track.capa,
+      genero: track.genero,
+      ano: track.ano,
+      tracks: [track],
+      totalSeconds: durationSeconds(track.duracao),
+      minPrice: licensePrice(track),
+      latest,
+    };
+    albums.set(track.album_id, album);
+    items.push(album);
+  }
+
+  for (const album of albums.values()) {
+    album.tracks.sort((a, b) => (a.track_number || 0) - (b.track_number || 0));
+  }
+
+  return items.sort((a, b) => b.latest - a.latest);
+}
+
+function AlbumCard({ album, index }) {
+  const visibleTracks = album.tracks.slice(0, 4);
+  const remaining = album.tracks.length - visibleTracks.length;
+
+  return (
+    <Link
+      to={`/masters/album/${album.albumId}`}
+      className="group glass-card rounded-2xl p-4 md:p-5 border-gold-premium/10 hover:border-gold-premium/40 transition-all duration-300 hover:-translate-y-1 animate-fade-in"
+      style={{ animationDelay: `${index * 35}ms` }}
+    >
+      <div className="relative overflow-hidden rounded-2xl">
+        <div className="transition-transform duration-500 group-hover:scale-[1.03]">
+          <Cover capa={album.capa} title={album.title} />
+        </div>
+        <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
+          <ListMusic size={10} /> Álbum · {album.tracks.length} faixas
+        </span>
+        <span className="absolute top-3 right-3 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
+          Disponível
+        </span>
+      </div>
+
+      <div className="mt-5">
+        <h2 className="text-base font-bold uppercase tracking-wide truncate group-hover:text-gold-premium transition-colors">
+          {album.title}
+        </h2>
+        <p className="text-xs text-white/45 mt-1 truncate">{album.artist}</p>
+
+        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.02] divide-y divide-white/[0.06] overflow-hidden">
+          {visibleTracks.map((track) => (
+            <div key={track.id} className="flex items-center gap-2 px-3 py-1.5">
+              <span className="w-5 shrink-0 text-[10px] font-black text-gold-premium/70 tabular-nums">
+                {String(track.track_number || 0).padStart(2, '0')}
+              </span>
+              <span className="text-[11px] text-white/60 truncate">{track.title}</span>
+            </div>
+          ))}
+          {remaining > 0 && (
+            <div className="px-3 py-1.5 text-[10px] uppercase tracking-widest text-gold-premium/60">
+              + {remaining} faixa(s)
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2 mt-3">
+          {album.genero && (
+            <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
+              {album.genero}
+            </span>
+          )}
+          {album.ano && (
+            <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
+              {album.ano}
+            </span>
+          )}
+          {album.totalSeconds > 0 && (
+            <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
+              {formatDuration(album.totalSeconds)}
+            </span>
+          )}
+        </div>
+
+        <div className="mt-5 pt-4 border-t border-white/10 flex items-end justify-between gap-2">
+          <div>
+            <p className="text-[9px] uppercase tracking-widest text-white/35">Licença a partir de</p>
+            <p className="text-base font-black text-gold-premium">
+              {formatCurrency(album.minPrice)}
+            </p>
+          </div>
+          <span className="text-[10px] font-bold uppercase tracking-widest text-white/50 group-hover:text-gold-premium transition-colors">
+            Ver álbum →
+          </span>
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+function TrackCard({ track, index }) {
+  return (
+    <Link
+      to={`/masters/${track.id}`}
+      className="group glass-card rounded-2xl p-4 md:p-5 border-gold-premium/10 hover:border-gold-premium/40 transition-all duration-300 hover:-translate-y-1 animate-fade-in"
+      style={{ animationDelay: `${index * 35}ms` }}
+    >
+      <div className="relative overflow-hidden rounded-2xl">
+        <div className="transition-transform duration-500 group-hover:scale-[1.03]">
+          <Cover capa={track.capa} title={track.title} />
+        </div>
+        <span className="absolute top-3 right-3 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
+          Disponível
+        </span>
+      </div>
+
+      <div className="mt-5">
+        <h2 className="text-base font-bold uppercase tracking-wide truncate group-hover:text-gold-premium transition-colors">
+          {track.title}
+        </h2>
+        <p className="text-xs text-white/45 mt-1 truncate">{track.artista}</p>
+        <div className="flex flex-wrap gap-2 mt-3">
+          {track.genero && (
+            <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
+              {track.genero}
+            </span>
+          )}
+          {track.ano && (
+            <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
+              {track.ano}
+            </span>
+          )}
+          <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
+            {formatDuration(track.duracao)}
+          </span>
+        </div>
+        <div className="mt-5 pt-4 border-t border-white/10 flex items-end justify-between gap-2">
+          <div>
+            <p className="text-[9px] uppercase tracking-widest text-white/35">Licença a partir de</p>
+            <p className="text-base font-black text-gold-premium">
+              {formatCurrency(track.preco_licenca)}
+            </p>
+          </div>
+          <span className="text-[10px] font-bold uppercase tracking-widest text-white/50 group-hover:text-gold-premium transition-colors">
+            Ver master →
+          </span>
+        </div>
+      </div>
+    </Link>
+  );
+}
+
 export default function MastersVitrine() {
   const [tracks, setTracks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -37,7 +236,7 @@ export default function MastersVitrine() {
       setLoading(true);
       const { data, error: err } = await supabase
         .from('master_tracks')
-        .select('id, title, artista, capa, genero, ano, duracao, preco_licenca, preco_exclusiva, status, album_id, album_title, track_number')
+        .select('id, title, artista, capa, genero, ano, duracao, preco_licenca, preco_exclusiva, status, album_id, album_title, album_artist, track_number, created_at')
         .eq('status', 'disponivel')
         .order('created_at', { ascending: false });
       if (!active) return;
@@ -47,6 +246,8 @@ export default function MastersVitrine() {
     })();
     return () => { active = false; };
   }, []);
+
+  const items = useMemo(() => buildVitrineItems(tracks), [tracks]);
 
   return (
     <div className="bg-[#0A0E17] text-white">
@@ -99,7 +300,7 @@ export default function MastersVitrine() {
               </div>
             ))}
           </div>
-        ) : tracks.length === 0 ? (
+        ) : items.length === 0 ? (
           <div className="glass-card rounded-2xl border border-gold-premium/15 p-12 text-center">
             <Disc3 size={40} className="mx-auto text-gold-premium/50 mb-4" />
             <p className="text-lg font-semibold">Nenhuma master disponível no momento.</p>
@@ -107,65 +308,12 @@ export default function MastersVitrine() {
           </div>
         ) : (
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 md:gap-8">
-            {tracks.map((track, index) => (
-              <Link
-                key={track.id}
-                to={`/masters/${track.id}`}
-                className="group glass-card rounded-2xl p-4 md:p-5 border-gold-premium/10 hover:border-gold-premium/40 transition-all duration-300 hover:-translate-y-1 animate-fade-in"
-                style={{ animationDelay: `${index * 35}ms` }}
-              >
-                <div className="relative overflow-hidden rounded-2xl">
-                  <div className="transition-transform duration-500 group-hover:scale-[1.03]">
-                    <Cover track={track} />
-                  </div>
-                  {track.album_title && (
-                    <span className="absolute top-3 left-3 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
-                      Álbum
-                    </span>
-                  )}
-                  <span className="absolute top-3 right-3 px-2 py-1 rounded-full bg-[#0A0E17]/85 border border-gold-premium/30 text-[9px] font-bold uppercase tracking-widest text-gold-premium">
-                    Disponível
-                  </span>
-                </div>
-
-                <div className="mt-5">
-                  <h2 className="text-base font-bold uppercase tracking-wide truncate group-hover:text-gold-premium transition-colors">
-                    {track.title}
-                  </h2>
-                  <p className="text-xs text-white/45 mt-1 truncate">{track.artista}</p>
-                  {track.album_title && (
-                    <p className="mt-1 text-[10px] uppercase tracking-widest text-gold-premium/70 truncate">
-                      Álbum: {track.album_title}{track.track_number ? ` · faixa ${track.track_number}` : ''}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap gap-2 mt-3">
-                    {track.genero && (
-                      <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
-                        {track.genero}
-                      </span>
-                    )}
-                    {track.ano && (
-                      <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
-                        {track.ano}
-                      </span>
-                    )}
-                    <span className="text-[9px] uppercase tracking-widest px-2 py-1 rounded border border-white/10 text-white/45">
-                      {formatDuration(track.duracao)}
-                    </span>
-                  </div>
-                  <div className="mt-5 pt-4 border-t border-white/10 flex items-end justify-between gap-2">
-                    <div>
-                      <p className="text-[9px] uppercase tracking-widest text-white/35">Licença a partir de</p>
-                      <p className="text-base font-black text-gold-premium">
-                        {formatCurrency(track.preco_licenca)}
-                      </p>
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-white/50 group-hover:text-gold-premium transition-colors">
-                      Ver master →
-                    </span>
-                  </div>
-                </div>
-              </Link>
+            {items.map((item, index) => (
+              item.type === 'album' ? (
+                <AlbumCard key={item.key} album={item} index={index} />
+              ) : (
+                <TrackCard key={item.key} track={item.track} index={index} />
+              )
             ))}
           </section>
         )}

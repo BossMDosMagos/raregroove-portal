@@ -9,6 +9,15 @@ import { formatCurrency, formatDuration, modalidadeLabel } from './utils';
 
 const REPORT_SUSPEND_THRESHOLD = 3;
 
+function previewLabel(seconds) {
+  const total = Math.max(1, Math.round(Number(seconds) || 0));
+  if (total < 60) return `${total} segundos`;
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  if (!rest) return minutes === 1 ? '1 minuto' : `${minutes} minutos`;
+  return `${minutes} min ${rest}s`;
+}
+
 const toastStyle = {
   style: { background: '#050505', border: '1px solid #D4AF37', color: '#FFF' },
 };
@@ -80,7 +89,8 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [track?.album_id]);
 
-  // Prévia: URL assinada curta, somente kind preview_mp3.
+  // Prévia: URL curta. Faixas novas usam o áudio principal limitado
+  // por preview_seconds; faixas antigas usam o preview_mp3 existente.
   useEffect(() => {
     if (!id) return;
     let active = true;
@@ -88,10 +98,15 @@ export default function MasterDetail() {
       const { data, error } = await supabase.functions.invoke('master-preview', {
         body: { track_id: id },
       });
-      if (active && !error && data?.url) setPreview(data.url);
+      if (active && !error && data?.url) {
+        const seconds = Number(data.previewSeconds);
+        setPreview({ url: data.url, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null });
+      }
     })();
     return () => { active = false; };
   }, [id]);
+
+  const previewLimit = preview?.seconds || null;
 
   const togglePreview = async () => {
     const audio = audioRef.current;
@@ -101,6 +116,9 @@ export default function MasterDetail() {
       setPlaying(false);
       return;
     }
+    if (previewLimit && audio.currentTime >= previewLimit - 0.5) {
+      audio.currentTime = 0;
+    }
     try {
       await audio.play();
       setPlaying(true);
@@ -109,6 +127,27 @@ export default function MasterDetail() {
         description: err?.message,
         style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
       });
+    }
+  };
+
+  /** Trava de tempo: a prévia nunca avança além do trecho escolhido. */
+  const handlePreviewTime = () => {
+    const audio = audioRef.current;
+    if (!audio || !previewLimit) return;
+    if (audio.currentTime >= previewLimit) {
+      audio.pause();
+      audio.currentTime = 0;
+      setPlaying(false);
+    }
+  };
+
+  const handlePreviewSeeking = () => {
+    const audio = audioRef.current;
+    if (!audio || !previewLimit) return;
+    if (audio.currentTime >= previewLimit) {
+      audio.pause();
+      audio.currentTime = 0;
+      setPlaying(false);
     }
   };
 
@@ -224,15 +263,23 @@ export default function MasterDetail() {
                     <p className="text-[10px] uppercase tracking-[0.25em] text-gold-premium/80">Prévia audível</p>
                     <audio
                       ref={audioRef}
-                      src={preview || undefined}
+                      src={preview?.url || undefined}
                       onEnded={() => setPlaying(false)}
                       onPause={() => setPlaying(false)}
+                      onTimeUpdate={handlePreviewTime}
+                      onSeeking={handlePreviewSeeking}
+                      preload="metadata"
                       className="w-full mt-2 h-8"
                       style={{ accentColor: '#D4AF37' }}
                       controls
                     />
                   </div>
                 </div>
+                {previewLimit && (
+                  <p className="text-[11px] text-white/35 mt-3">
+                    Trecho de {previewLabel(previewLimit)} da gravação. O arquivo completo é entregue após a compra.
+                  </p>
+                )}
                 {!preview && (
                   <p className="text-[11px] text-white/35 mt-3">Prévia indisponível para esta obra.</p>
                 )}

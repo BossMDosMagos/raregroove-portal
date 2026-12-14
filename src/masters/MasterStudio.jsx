@@ -25,18 +25,13 @@ import { downloadCertificatePreview } from './certificatePreview';
 const ASSET_FIELDS = [
   {
     kind: 'master_wav', label: 'Áudio principal (WAV / MP3)',
-    hint: 'Arquivo master de alta fidelidade entregue ao comprador.',
+    hint: 'Arquivo master de alta fidelidade entregue ao comprador. A prévia é gerada automaticamente a partir dele.',
     accept: '.wav,.mp3,.flac,.ogg,.m4a,audio/*', icon: FileAudio,
   },
   {
     kind: 'instrumental', label: 'Instrumental',
     hint: 'Versão sem voz, quando houver.',
     accept: '.wav,.mp3,.flac,.ogg,.m4a,audio/*', icon: FileAudio,
-  },
-  {
-    kind: 'preview_mp3', label: 'Prévia audível (MP3)',
-    hint: 'Trecho curto tocado na vitrine. Não é entregue no pacote pago.',
-    accept: '.mp3,audio/mpeg', icon: FileAudio,
   },
   {
     kind: 'letra_pdf', label: 'Letra / ficha técnica (PDF)',
@@ -51,6 +46,7 @@ const PACKAGE_KINDS = new Set(ASSET_FIELDS.map((f) => f.kind));
 const EMPTY_FORM = {
   title: '', artista: '', genero: '', ano: '', duracao: '',
   preco_licenca: '', preco_exclusiva: '',
+  preview_seconds: '60',
   declared_ai_tool: '',
   declared_ai_accepted: false,
 };
@@ -225,6 +221,7 @@ export default function MasterStudio() {
           ano: track.ano == null ? '' : String(track.ano), duracao: track.duracao || '',
           preco_licenca: String(track.preco_licenca ?? ''),
           preco_exclusiva: String(track.preco_exclusiva ?? ''),
+          preview_seconds: String(track.preview_seconds ?? 60),
         });
         setTrackId(track.id);
         setTrackStatus(track.status || null);
@@ -246,10 +243,15 @@ export default function MasterStudio() {
     setForm((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleFile = (kind, e) => {
+  const handleFile = async (kind, e) => {
     const file = e.target.files?.[0] || null;
     setFiles((prev) => ({ ...prev, [kind]: file }));
     setSaved(false);
+    // Lê a duração real do áudio principal para a prévia por tempo.
+    if (kind === 'master_wav' && file) {
+      const duration = await readAudioDuration(file);
+      if (duration) setForm((prev) => (prev.duracao ? prev : { ...prev, duracao: duration }));
+    }
   };
 
   const handleCover = (e) => {
@@ -344,7 +346,7 @@ export default function MasterStudio() {
    * ao B2 e roda a verificação anti-pirataria individualmente. O álbum é
    * apenas o agrupamento (album_id); a venda/checkout continua por faixa.
    */
-  const publishAlbum = async ({ titulo, artista, licenca, exclusiva }) => {
+  const publishAlbum = async ({ titulo, artista, licenca, exclusiva, previewSeconds }) => {
     const albumId = crypto.randomUUID();
     const albumTitle = titulo;
     const albumArtist = artista;
@@ -387,6 +389,7 @@ export default function MasterStudio() {
               duracao: entry.duration || null,
               preco_licenca: licenca,
               preco_exclusiva: exclusiva,
+              preview_seconds: previewSeconds,
               declared_ai_tool: form.declared_ai_tool.trim() || null,
               declared_ai_accepted: form.declared_ai_accepted === true,
               status: 'pendente',
@@ -482,6 +485,13 @@ export default function MasterStudio() {
       return;
     }
 
+    const previewSeconds = Number(form.preview_seconds);
+    if (!Number.isFinite(previewSeconds) || previewSeconds < 10 || previewSeconds > 600) {
+      toast.error('A prévia deve ter entre 10 e 600 segundos.', toastStyle);
+      return;
+    }
+    const previewValue = Math.round(previewSeconds);
+
     if (!form.declared_ai_accepted) {
       toast.error('Você deve aceitar a responsabilidade autoral da obra antes de publicar.', toastStyle);
       return;
@@ -492,7 +502,7 @@ export default function MasterStudio() {
         toast.error('Adicione ao menos uma faixa de áudio para publicar o álbum.', toastStyle);
         return;
       }
-      await publishAlbum({ titulo, artista, licenca, exclusiva });
+      await publishAlbum({ titulo, artista, licenca, exclusiva, previewSeconds: previewValue });
       return;
     }
 
@@ -529,6 +539,7 @@ export default function MasterStudio() {
         duracao: form.duracao.trim() || null,
         preco_licenca: licenca,
         preco_exclusiva: exclusiva,
+        preview_seconds: previewValue,
         declared_ai_tool: form.declared_ai_tool.trim() || null,
         declared_ai_accepted: form.declared_ai_accepted === true,
       };
@@ -811,6 +822,50 @@ export default function MasterStudio() {
                   Os valores são aplicados a cada faixa individualmente.
                 </p>
               )}
+              <div className="sm:col-span-2 rounded-xl border border-gold-premium/15 bg-gold-premium/[0.03] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold">Prévia audível</p>
+                    <p className="text-[11px] text-white/40 mt-1 max-w-md leading-relaxed">
+                      Trecho liberado na vitrine, gerado automaticamente a partir do áudio principal.
+                      Não é preciso enviar outro arquivo.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-24">
+                      <input
+                        name="preview_seconds"
+                        type="number"
+                        min="10"
+                        max="600"
+                        value={form.preview_seconds}
+                        onChange={handleField}
+                        className={inputClass}
+                      />
+                    </div>
+                    <span className="text-[10px] uppercase tracking-widest text-white/40">segundos</span>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {[30, 60, 90, 120, 180].map((sec) => {
+                    const active = Number(form.preview_seconds) === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, preview_seconds: String(sec) }))}
+                        className={`px-3 py-1.5 rounded-full border text-[10px] font-bold uppercase tracking-widest transition-colors ${
+                          active
+                            ? 'border-gold-premium bg-gold-premium text-[#0A0E17]'
+                            : 'border-white/15 text-white/50 hover:border-gold-premium/40 hover:text-gold-premium'
+                        }`}
+                      >
+                        {sec < 60 ? `${sec}s` : `${sec / 60} min`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -920,7 +975,8 @@ export default function MasterStudio() {
 
                 <p className="text-[11px] text-white/35">
                   Cada faixa é verificada e publicada individualmente. Depois de publicar, você pode editar
-                  uma faixa para adicionar instrumental, prévia e letra.
+                  uma faixa para adicionar instrumental e letra. A prévia de todas as faixas usa o tempo
+                  configurado em “Prévia audível”, sem upload extra.
                 </p>
               </div>
             ) : (
@@ -1043,6 +1099,7 @@ export default function MasterStudio() {
             <div className="space-y-2 text-xs text-white/50">
               <div className="flex justify-between"><span>{isAlbumMode ? 'Álbum' : 'Obra'}</span><span className="text-white/85 truncate max-w-[60%]">{form.title || '—'}</span></div>
               <div className="flex justify-between"><span>Crédito</span><span className="text-white/85 truncate max-w-[60%]">{form.artista || '—'}</span></div>
+              <div className="flex justify-between"><span>Prévia</span><span className="text-white/85">{Math.max(0, Number(form.preview_seconds) || 0)}s</span></div>
               <div className="flex justify-between"><span>{modalidadeLabel('licenca')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_licenca || 0)}</span></div>
               <div className="flex justify-between"><span>{modalidadeLabel('exclusiva')}</span><span className="text-gold-premium font-bold">{formatCurrency(form.preco_exclusiva || 0)}</span></div>
               {isAlbumMode ? (

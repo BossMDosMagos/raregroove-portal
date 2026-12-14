@@ -70,6 +70,7 @@ export default function MasterAlbum() {
   const title = first.album_title || 'Álbum';
   const artist = first.album_artist || first.artista;
   const availableCount = tracks.filter((track) => track.status === 'disponivel').length;
+  const cover = tracks.find((track) => track.capa)?.capa || first.capa;
 
   return (
     <div className="bg-[#0A0E17] text-white">
@@ -87,8 +88,8 @@ export default function MasterAlbum() {
           <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12">
             <div className="lg:col-span-4">
               <div className="relative rounded-[2.5rem] overflow-hidden border border-gold-premium/20 shadow-[0_25px_80px_-30px_rgba(212,175,55,0.45)]">
-                {first.capa ? (
-                  <img src={first.capa} alt={`Capa de ${title}`} className="w-full aspect-square object-cover" />
+                {cover ? (
+                  <img src={cover} alt={`Capa de ${title}`} className="w-full aspect-square object-cover" />
                 ) : (
                   <div className="w-full aspect-square flex flex-col items-center justify-center gap-4 bg-gradient-to-br from-gold-premium/20 via-[#141414] to-[#0A0E17]">
                     <ListMusic size={96} className="text-gold-premium/60" />
