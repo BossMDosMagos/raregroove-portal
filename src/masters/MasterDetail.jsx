@@ -89,24 +89,69 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [track?.album_id]);
 
+  // URL do proxy retornada pela Edge Function (requer bearer token). Não é
+  // colocada direta no <audio src> porque a tag <audio> não envia o token de
+  // sessão; o áudio é buscado via fetch com token e vira um blob URL local.
+  const proxyUrlRef = useRef(null);
+
   // Prévia: URL curta. Faixas novas usam o áudio principal limitado
   // por preview_seconds; faixas antigas usam o preview_mp3 existente.
   useEffect(() => {
     if (!id) return;
+    proxyUrlRef.current = null;
+    setPreview(null);
     let active = true;
     (async () => {
       const { data, error } = await supabase.functions.invoke('master-preview', {
         body: { track_id: id },
       });
-      if (active && !error && data?.url) {
+      if (!active) return;
+      if (error) {
+        console.error('[preview] invoke error', error);
+        toast.error('Não foi possível carregar a prévia.', {
+          description: String(error?.message || error),
+          style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+        });
+        return;
+      }
+      if (data?.url) {
+        proxyUrlRef.current = data.url;
         const seconds = Number(data.previewSeconds);
-        setPreview({ url: data.url, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null });
+        setPreview({ url: null, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null });
+      } else {
+        console.error('[preview] invoke sem url', data);
+        toast.error('Prévia indisponível.', {
+          description: JSON.stringify(data || 'sem dados').slice(0, 300),
+          style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+        });
       }
     })();
     return () => { active = false; };
   }, [id]);
 
+  // Busca o trecho de prévia com o token da sessão e cria um blob URL local
+  // que o <audio> consegue tocar sem expor o master completo.
+  const fetchPreviewBlob = async () => {
+    if (!proxyUrlRef.current) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    const res = await fetch(proxyUrlRef.current, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error(`Falha ao buscar prévia (${res.status})`);
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    setPreview((prev) => (prev ? { ...prev, url: blobUrl } : { url: blobUrl, seconds: prev?.seconds || null }));
+    return blobUrl;
+  };
+
   const previewLimit = preview?.seconds || null;
+  const previewSrc = preview?.url || null;
+
+  // Revoga o blob URL da prévia quando mudar ou ao desmontar o componente.
+  useEffect(() => {
+    return () => {
+      if (preview?.url) URL.revokeObjectURL(preview.url);
+    };
+  }, [preview?.url]);
 
   const togglePreview = async () => {
     const audio = audioRef.current;
@@ -115,6 +160,17 @@ export default function MasterDetail() {
       audio.pause();
       setPlaying(false);
       return;
+    }
+    if (!previewSrc && proxyUrlRef.current) {
+      try {
+        await fetchPreviewBlob();
+      } catch (err) {
+        toast.error('Não foi possível carregar a prévia.', {
+          description: err?.message,
+          style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
+        });
+        return;
+      }
     }
     if (previewLimit && audio.currentTime >= previewLimit - 0.5) {
       audio.currentTime = 0;
@@ -253,7 +309,7 @@ export default function MasterDetail() {
                   <button
                     type="button"
                     onClick={togglePreview}
-                    disabled={!preview}
+                    disabled={!previewSrc && !proxyUrlRef.current}
                     className="w-12 h-12 shrink-0 rounded-full border border-gold-premium/40 bg-gold-premium/10 flex items-center justify-center text-gold-premium hover:bg-gold-premium/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                     aria-label={playing ? 'Pausar prévia' : 'Reproduzir prévia'}
                   >
@@ -263,7 +319,7 @@ export default function MasterDetail() {
                     <p className="text-[10px] uppercase tracking-[0.25em] text-gold-premium/80">Prévia audível</p>
                     <audio
                       ref={audioRef}
-                      src={preview?.url || undefined}
+                      src={previewSrc || undefined}
                       onEnded={() => setPlaying(false)}
                       onPause={() => setPlaying(false)}
                       onTimeUpdate={handlePreviewTime}
@@ -280,7 +336,7 @@ export default function MasterDetail() {
                     Trecho de {previewLabel(previewLimit)} da gravação. O arquivo completo é entregue após a compra.
                   </p>
                 )}
-                {!preview && (
+                {!preview && !proxyUrlRef.current && (
                   <p className="text-[11px] text-white/35 mt-3">Prévia indisponível para esta obra.</p>
                 )}
               </div>

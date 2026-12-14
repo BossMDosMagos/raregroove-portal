@@ -222,6 +222,8 @@ export default function MasterStudio() {
           preco_licenca: String(track.preco_licenca ?? ''),
           preco_exclusiva: String(track.preco_exclusiva ?? ''),
           preview_seconds: String(track.preview_seconds ?? 60),
+          declared_ai_tool: track.declared_ai_tool || '',
+          declared_ai_accepted: track.declared_ai_accepted === true,
         });
         setTrackId(track.id);
         setTrackStatus(track.status || null);
