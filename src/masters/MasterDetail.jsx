@@ -131,6 +131,9 @@ export default function MasterDetail() {
     if (!res.ok) throw new Error(`Falha ao buscar prévia (${res.status})`);
     const blob = await res.blob();
     const blobUrl = URL.createObjectURL(blob);
+    // Define o src direto no DOM ANTES de atualizar o estado, para que o
+    // play() seguinte não seja interrompido por um novo load do <audio>.
+    if (audioRef.current) audioRef.current.src = blobUrl;
     setPreview((prev) => (prev ? { ...prev, url: blobUrl } : { url: blobUrl, seconds: prev?.seconds || null }));
     return blobUrl;
   };
