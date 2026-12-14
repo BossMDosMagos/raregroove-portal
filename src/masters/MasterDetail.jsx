@@ -108,10 +108,6 @@ export default function MasterDetail() {
       if (!active) return;
       if (error) {
         console.error('[preview] invoke error', error);
-        toast.error('Não foi possível carregar a prévia.', {
-          description: String(error?.message || error),
-          style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
-        });
         return;
       }
       if (data?.url) {
@@ -120,10 +116,6 @@ export default function MasterDetail() {
         setPreview({ url: null, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null });
       } else {
         console.error('[preview] invoke sem url', data);
-        toast.error('Prévia indisponível.', {
-          description: JSON.stringify(data || 'sem dados').slice(0, 300),
-          style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
-        });
       }
     })();
     return () => { active = false; };
