@@ -27,8 +27,6 @@ export default function MasterDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const audioRef = useRef(null);
-  // Rastreia o src já definido no elemento <audio> para evitar que o React
-  // redefina o src via renderização (o que interromperia um play() em andamento).
   const audioSrcRef = useRef(null);
 
   const [track, setTrack] = useState(null);
@@ -76,7 +74,6 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [id]);
 
-  // Faixas irmãs quando a master pertence a um álbum.
   useEffect(() => {
     if (!track?.album_id) {
       setAlbumTracks([]);
@@ -93,13 +90,8 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [track?.album_id]);
 
-  // URL do proxy retornada pela Edge Function (requer bearer token). Não é
-  // colocada direta no <audio src> porque a tag <audio> não envia o token de
-  // sessão; o áudio é buscado via fetch com token e vira um blob URL local.
   const proxyUrlRef = useRef(null);
 
-  // Prévia: URL curta. Faixas novas usam o áudio principal limitado
-  // por preview_seconds; faixas antigas usam o preview_mp3 existente.
   useEffect(() => {
     if (!id) return;
     proxyUrlRef.current = null;
@@ -125,8 +117,6 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [id]);
 
-  // Busca o trecho de prévia com o token da sessão e cria um blob URL local
-  // que o <audio> consegue tocar sem expor o master completo.
   const fetchPreviewBlob = async () => {
     if (!proxyUrlRef.current) return;
     const { data: { session } } = await supabase.auth.getSession();
@@ -135,9 +125,6 @@ export default function MasterDetail() {
     if (!res.ok) throw new Error(`Falha ao buscar prévia (${res.status})`);
     const blob = await res.blob();
     const blobUrl = URL.createObjectURL(blob);
-    // Define o src direto no DOM ANTES de atualizar o estado React, para que o
-    // play() seguinte não seja interrompido por um novo load do <audio>.
-    // O src só é definido se ainda não estiver neste elemento (evita re-load desnecessário).
     if (audioRef.current && audioRef.current.src !== blobUrl) {
       audioRef.current.src = blobUrl;
       audioSrcRef.current = blobUrl;
@@ -148,7 +135,6 @@ export default function MasterDetail() {
 
   const previewLimit = preview?.seconds || null;
 
-  // Revoga o blob URL da prévia quando mudar ou ao desmontar o componente.
   useEffect(() => {
     return () => {
       if (preview?.url) URL.revokeObjectURL(preview.url);
@@ -188,7 +174,6 @@ export default function MasterDetail() {
     }
   };
 
-  /** Trava de tempo: a prévia nunca avança além do trecho escolhido. */
   const handlePreviewTime = () => {
     const audio = audioRef.current;
     if (!audio || !previewLimit) return;
@@ -332,7 +317,6 @@ export default function MasterDetail() {
                       controls
                     />
                   </div>
-                </div>
                 {previewLimit && (
                   <p className="text-[11px] text-white/35 mt-3">
                     Trecho de {previewLabel(previewLimit)} da gravação. O arquivo completo é entregue após a compra.
@@ -457,7 +441,7 @@ export default function MasterDetail() {
                       Ver álbum →
                     </Link>
                   </div>
-                  <div className="glass-card rounded-xl border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
+                  <div className="glass-card rounded-xl border border-white/[0.06] divide-y divide-white/[0.06] overflow-hidden">
                     {albumTracks.map((item) => {
                       const current = item.id === track.id;
                       return (
@@ -598,7 +582,7 @@ function PriceCard({ modalidade, price, disabled, onClick }) {
         type="button"
         onClick={onClick}
         disabled={disabled}
-        className="mt-4 w-full py-3 rounded-xl text-[11px] font-black uppercase tracking-widest bg-gold-premium text-[#0A0E17] hover:bg-gold-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+        className="mt-4 w-full py-3 rounded-xl text-[11px] font-bold uppercase tracking-widest bg-gold-premium text-[#0A0E17] hover:bg-gold-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
       >
         {disabled ? 'Indisponível' : exclusiva ? 'Adquirir exclusiva' : 'Comprar licença'}
       </button>
