@@ -1,3 +1,4 @@
+// MARKER_BUILD_VERIFY_20261217
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -26,6 +27,9 @@ export default function MasterDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const audioRef = useRef(null);
+  // Rastreia o src já definido no elemento <audio> para evitar que o React
+  // redefina o src via renderização (o que interromperia um play() em andamento).
+  const audioSrcRef = useRef(null);
 
   const [track, setTrack] = useState(null);
   const [albumTracks, setAlbumTracks] = useState([]);
@@ -131,15 +135,18 @@ export default function MasterDetail() {
     if (!res.ok) throw new Error(`Falha ao buscar prévia (${res.status})`);
     const blob = await res.blob();
     const blobUrl = URL.createObjectURL(blob);
-    // Define o src direto no DOM ANTES de atualizar o estado, para que o
+    // Define o src direto no DOM ANTES de atualizar o estado React, para que o
     // play() seguinte não seja interrompido por um novo load do <audio>.
-    if (audioRef.current) audioRef.current.src = blobUrl;
+    // O src só é definido se ainda não estiver neste elemento (evita re-load desnecessário).
+    if (audioRef.current && audioRef.current.src !== blobUrl) {
+      audioRef.current.src = blobUrl;
+      audioSrcRef.current = blobUrl;
+    }
     setPreview((prev) => (prev ? { ...prev, url: blobUrl } : { url: blobUrl, seconds: prev?.seconds || null }));
     return blobUrl;
   };
 
   const previewLimit = preview?.seconds || null;
-  const previewSrc = preview?.url || null;
 
   // Revoga o blob URL da prévia quando mudar ou ao desmontar o componente.
   useEffect(() => {
@@ -156,7 +163,7 @@ export default function MasterDetail() {
       setPlaying(false);
       return;
     }
-    if (!previewSrc && proxyUrlRef.current) {
+    if (!audioSrcRef.current && proxyUrlRef.current) {
       try {
         await fetchPreviewBlob();
       } catch (err) {
@@ -304,7 +311,7 @@ export default function MasterDetail() {
                   <button
                     type="button"
                     onClick={togglePreview}
-                    disabled={!previewSrc && !proxyUrlRef.current}
+                    disabled={!audioSrcRef.current && !proxyUrlRef.current}
                     className="w-12 h-12 shrink-0 rounded-full border border-gold-premium/40 bg-gold-premium/10 flex items-center justify-center text-gold-premium hover:bg-gold-premium/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                     aria-label={playing ? 'Pausar prévia' : 'Reproduzir prévia'}
                   >
@@ -314,7 +321,7 @@ export default function MasterDetail() {
                     <p className="text-[10px] uppercase tracking-[0.25em] text-gold-premium/80">Prévia audível</p>
                     <audio
                       ref={audioRef}
-                      src={previewSrc || undefined}
+                      src={audioSrcRef.current || undefined}
                       onEnded={() => setPlaying(false)}
                       onPause={() => setPlaying(false)}
                       onTimeUpdate={handlePreviewTime}
