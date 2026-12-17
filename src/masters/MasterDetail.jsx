@@ -1,4 +1,4 @@
-// MARKER_BUILD_VERIFY_20261217
+﻿// MARKER_BUILD_VERIFY_20261217
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -27,6 +27,8 @@ export default function MasterDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const audioRef = useRef(null);
+  // Rastreia o src j├í definido no elemento <audio> para evitar que o React
+  // redefina o src via renderiza├º├úo (o que interromperia um play() em andamento).
   const audioSrcRef = useRef(null);
 
   const [track, setTrack] = useState(null);
@@ -74,6 +76,7 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [id]);
 
+  // Faixas irm├ús quando a master pertence a um ├ílbum.
   useEffect(() => {
     if (!track?.album_id) {
       setAlbumTracks([]);
@@ -90,8 +93,13 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [track?.album_id]);
 
+  // URL do proxy retornada pela Edge Function (requer bearer token). N├úo ├®
+  // colocada direta no <audio src> porque a tag <audio> n├úo envia o token de
+  // sess├úo; o ├íudio ├® buscado via fetch com token e vira um blob URL local.
   const proxyUrlRef = useRef(null);
 
+  // Pr├®via: URL curta. Faixas novas usam o ├íudio principal limitado
+  // por preview_seconds; faixas antigas usam o preview_mp3 existente.
   useEffect(() => {
     if (!id) return;
     proxyUrlRef.current = null;
@@ -117,14 +125,19 @@ export default function MasterDetail() {
     return () => { active = false; };
   }, [id]);
 
+  // Busca o trecho de pr├®via com o token da sess├úo e cria um blob URL local
+  // que o <audio> consegue tocar sem expor o master completo.
   const fetchPreviewBlob = async () => {
     if (!proxyUrlRef.current) return;
     const { data: { session } } = await supabase.auth.getSession();
     const token = session?.access_token;
     const res = await fetch(proxyUrlRef.current, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-    if (!res.ok) throw new Error(`Falha ao buscar prévia (${res.status})`);
+    if (!res.ok) throw new Error(`Falha ao buscar pr├®via (${res.status})`);
     const blob = await res.blob();
     const blobUrl = URL.createObjectURL(blob);
+    // Define o src direto no DOM ANTES de atualizar o estado React, para que o
+    // play() seguinte n├úo seja interrompido por um novo load do <audio>.
+    // O src s├│ ├® definido se ainda n├úo estiver neste elemento (evita re-load desnecess├írio).
     if (audioRef.current && audioRef.current.src !== blobUrl) {
       audioRef.current.src = blobUrl;
       audioSrcRef.current = blobUrl;
@@ -135,6 +148,7 @@ export default function MasterDetail() {
 
   const previewLimit = preview?.seconds || null;
 
+  // Revoga o blob URL da pr├®via quando mudar ou ao desmontar o componente.
   useEffect(() => {
     return () => {
       if (preview?.url) URL.revokeObjectURL(preview.url);
@@ -153,7 +167,7 @@ export default function MasterDetail() {
       try {
         await fetchPreviewBlob();
       } catch (err) {
-        toast.error('Não foi possível carregar a prévia.', {
+        toast.error('N├úo foi poss├¡vel carregar a pr├®via.', {
           description: err?.message,
           style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
         });
@@ -167,13 +181,14 @@ export default function MasterDetail() {
       await audio.play();
       setPlaying(true);
     } catch (err) {
-      toast.error('Não foi possível reproduzir a prévia.', {
+      toast.error('N├úo foi poss├¡vel reproduzir a pr├®via.', {
         description: err?.message,
         style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
       });
     }
   };
 
+  /** Trava de tempo: a pr├®via nunca avan├ºa al├®m do trecho escolhido. */
   const handlePreviewTime = () => {
     const audio = audioRef.current;
     if (!audio || !previewLimit) return;
@@ -202,7 +217,7 @@ export default function MasterDetail() {
       return;
     }
     if (!reportReason.trim()) {
-      toast.error('Informe o motivo da denúncia.', toastStyle);
+      toast.error('Informe o motivo da den├║ncia.', toastStyle);
       return;
     }
     setReporting(true);
@@ -220,10 +235,10 @@ export default function MasterDetail() {
       setReportOpen(false);
       setReportReason('');
       setReportDescription('');
-      toast.success('Denúncia registrada. A equipe do estúdio será notificada automaticamente.', toastStyle);
+      toast.success('Den├║ncia registrada. A equipe do est├║dio ser├í notificada automaticamente.', toastStyle);
     } catch (err) {
       setReporting(false);
-      toast.error('Não foi possível registrar a denúncia.', {
+      toast.error('N├úo foi poss├¡vel registrar a den├║ncia.', {
         description: err?.message,
         style: { background: '#050505', border: '1px solid #ef4444', color: '#FFF' },
       });
@@ -243,7 +258,7 @@ export default function MasterDetail() {
       <div className="bg-[#0A0E17] text-white">
         <div className="max-w-2xl mx-auto px-4 py-24 text-center">
           <Disc3 size={44} className="mx-auto text-gold-premium/50 mb-4" />
-          <h1 className="text-2xl font-black uppercase tracking-wide">Master não encontrada</h1>
+          <h1 className="text-2xl font-black uppercase tracking-wide">Master n├úo encontrada</h1>
           <p className="text-white/40 text-sm mt-2">Ela pode ter sido vendida ou removida da vitrine.</p>
           <Link to="/masters" className="inline-flex items-center gap-2 mt-8 text-gold-premium text-xs uppercase tracking-widest">
             <ArrowLeft size={14} /> Voltar aos Masters
@@ -270,7 +285,7 @@ export default function MasterDetail() {
           </button>
 
           <div className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12">
-            {/* CAPA + PRÉVIA */}
+            {/* CAPA + PR├ëVIA */}
             <div className="lg:col-span-5">
               <div className="relative rounded-[2.5rem] overflow-hidden border border-gold-premium/20 shadow-[0_25px_80px_-30px_rgba(212,175,55,0.45)]">
                 {track.capa ? (
@@ -286,11 +301,11 @@ export default function MasterDetail() {
                     ? 'bg-red-500/15 border-red-500/40 text-red-300'
                     : 'bg-gold-premium/15 border-gold-premium/40 text-gold-premium'
                 }`}>
-                  {sold ? 'Vendida' : 'Disponível'}
+                  {sold ? 'Vendida' : 'Dispon├¡vel'}
                 </span>
               </div>
 
-              {/* PLAYER DE PRÉVIA */}
+              {/* PLAYER DE PR├ëVIA */}
               <div className="glass-card mt-6 rounded-2xl border border-gold-premium/15 p-5">
                 <div className="flex items-center gap-3">
                   <button
@@ -298,12 +313,12 @@ export default function MasterDetail() {
                     onClick={togglePreview}
                     disabled={!audioSrcRef.current && !proxyUrlRef.current}
                     className="w-12 h-12 shrink-0 rounded-full border border-gold-premium/40 bg-gold-premium/10 flex items-center justify-center text-gold-premium hover:bg-gold-premium/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                    aria-label={playing ? 'Pausar prévia' : 'Reproduzir prévia'}
+                    aria-label={playing ? 'Pausar pr├®via' : 'Reproduzir pr├®via'}
                   >
                     {playing ? <Music2 size={18} /> : <Play size={18} className="ml-0.5" />}
                   </button>
                   <div className="flex-1 min-w-0">
-                    <p className="text-[10px] uppercase tracking-[0.25em] text-gold-premium/80">Prévia audível</p>
+                    <p className="text-[10px] uppercase tracking-[0.25em] text-gold-premium/80">Pr├®via aud├¡vel</p>
                     <audio
                       ref={audioRef}
                       src={audioSrcRef.current || undefined}
@@ -317,20 +332,21 @@ export default function MasterDetail() {
                       controls
                     />
                   </div>
+                </div>
                 {previewLimit && (
                   <p className="text-[11px] text-white/35 mt-3">
-                    Trecho de {previewLabel(previewLimit)} da gravação. O arquivo completo é entregue após a compra.
+                    Trecho de {previewLabel(previewLimit)} da grava├º├úo. O arquivo completo ├® entregue ap├│s a compra.
                   </p>
                 )}
                 {!preview && !proxyUrlRef.current && (
-                  <p className="text-[11px] text-white/35 mt-3">Prévia indisponível para esta obra.</p>
+                  <p className="text-[11px] text-white/35 mt-3">Pr├®via indispon├¡vel para esta obra.</p>
                 )}
               </div>
             </div>
 
             {/* DETALHES + COMPRA */}
             <div className="lg:col-span-7">
-              <p className="text-[10px] uppercase tracking-[0.35em] text-gold-premium/70">Gravação Master Única</p>
+              <p className="text-[10px] uppercase tracking-[0.35em] text-gold-premium/70">Grava├º├úo Master ├Ünica</p>
               <h1 className="mt-3 text-4xl md:text-6xl font-black uppercase leading-none tracking-tight">
                 {track.title}
               </h1>
@@ -342,7 +358,7 @@ export default function MasterDetail() {
                   className="mt-2 inline-flex items-center gap-2 text-[11px] uppercase tracking-widest text-gold-premium/80 hover:text-gold-premium transition-colors"
                 >
                   <ListMusic size={13} />
-                  {track.album_title}{track.track_number ? ` · faixa ${track.track_number}` : ''}
+                  {track.album_title}{track.track_number ? ` ┬À faixa ${track.track_number}` : ''}
                 </Link>
               )}
 
@@ -372,8 +388,8 @@ export default function MasterDetail() {
                 <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/5 p-3 flex items-start gap-3">
                   <AlertTriangle size={16} className="text-red-400 shrink-0 mt-0.5" />
                   <p className="text-sm text-red-300/90 leading-relaxed">
-                    Esta obra está <strong>suspensa</strong> por contestação de direitos autorais e não
-                    está disponível para compra.
+                    Esta obra est├í <strong>suspensa</strong> por contesta├º├úo de direitos autorais e n├úo
+                    est├í dispon├¡vel para compra.
                   </p>
                 </div>
               )}
@@ -381,8 +397,8 @@ export default function MasterDetail() {
                 <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/5 p-3 flex items-start gap-3">
                   <AlertTriangle size={16} className="text-red-400 shrink-0 mt-0.5" />
                   <p className="text-sm text-red-300/90 leading-relaxed">
-                    Esta obra foi <strong>rejeitada</strong> pela verificação anti-pirataria e não está
-                    disponível para compra.
+                    Esta obra foi <strong>rejeitada</strong> pela verifica├º├úo anti-pirataria e n├úo est├í
+                    dispon├¡vel para compra.
                   </p>
                 </div>
               )}
@@ -393,7 +409,7 @@ export default function MasterDetail() {
                 </p>
               )}
 
-              {/* DENÚNCIA DE VIOLAÇÃO AUTORAL */}
+              {/* DEN├ÜNCIA DE VIOLA├ç├âO AUTORAL */}
               <div className="mt-6 flex items-center gap-2 rounded-xl border border-gold-premium/15 bg-gold-premium/[0.03] p-3">
                 <Flag size={15} className="text-amber-400/80 shrink-0" />
                 <button
@@ -401,11 +417,11 @@ export default function MasterDetail() {
                   onClick={() => setReportOpen(true)}
                   className="flex items-center gap-1.5 text-xs uppercase tracking-widest text-white/50 hover:text-gold-premium transition-colors"
                 >
-                  Denunciar violação autoral
+                  Denunciar viola├º├úo autoral
                 </button>
                 {track.report_count > 0 && (
                   <span className="ml-auto text-[10px] text-red-400/70 font-bold">
-                    {track.report_count} denúncia{track.report_count > 1 ? 's' : ''} registrada{track.report_count > 1 ? 's' : ''}
+                    {track.report_count} den├║ncia{track.report_count > 1 ? 's' : ''} registrada{track.report_count > 1 ? 's' : ''}
                   </span>
                 )}
               </div>
@@ -432,16 +448,16 @@ export default function MasterDetail() {
                 <section className="mt-8">
                   <div className="flex items-center justify-between gap-3 mb-3">
                     <h2 className="text-xs font-black uppercase tracking-[0.3em] text-gold-premium">
-                      Faixas deste álbum
+                      Faixas deste ├ílbum
                     </h2>
                     <Link
                       to={`/masters/album/${track.album_id}`}
                       className="text-[10px] uppercase tracking-widest text-white/45 hover:text-gold-premium transition-colors"
                     >
-                      Ver álbum →
+                      Ver ├ílbum ÔåÆ
                     </Link>
                   </div>
-                  <div className="glass-card rounded-xl border border-white/[0.06] divide-y divide-white/[0.06] overflow-hidden">
+                  <div className="glass-card rounded-xl border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
                     {albumTracks.map((item) => {
                       const current = item.id === track.id;
                       return (
@@ -459,7 +475,7 @@ export default function MasterDetail() {
                             {item.title}
                           </p>
                           <span className="text-[10px] uppercase tracking-widest text-white/35 shrink-0">
-                            {item.status === 'disponivel' ? formatDuration(item.duracao) : 'indisponível'}
+                            {item.status === 'disponivel' ? formatDuration(item.duracao) : 'indispon├¡vel'}
                           </span>
                         </Link>
                       );
@@ -480,24 +496,24 @@ export default function MasterDetail() {
         </div>
       </main>
 
-      {/* MODAL DE DENÚNCIA */}
+      {/* MODAL DE DEN├ÜNCIA */}
       {reportOpen && (
         <div className="fixed inset-0 z-[100] bg-[#050505]/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#0A0E17] border border-gold-premium/20 rounded-2xl p-6 md:p-8 w-full max-w-md shadow-2xl">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-black uppercase tracking-widest text-gold-premium">
-                Denunciar violação autoral
+                Denunciar viola├º├úo autoral
               </h2>
               <button
                 type="button"
                 onClick={() => setReportOpen(false)}
                 className="text-white/40 hover:text-white"
               >
-                ✕
+                Ô£ò
               </button>
             </div>
             <p className="text-xs text-white/40 mb-6">
-              Informe por que acredita que esta master viola direitos autorais. A denúncia é
+              Informe por que acredita que esta master viola direitos autorais. A den├║ncia ├®
               analisada automaticamente e pode suspender a obra da vitrine.
             </p>
             <form onSubmit={handleReport} className="space-y-3">
@@ -511,23 +527,23 @@ export default function MasterDetail() {
                   className="w-full px-3 py-2.5 rounded-lg border border-white/10 bg-white/[0.03] text-sm text-white focus:border-gold-premium/50 outline-none"
                 >
                   <option value="">Escolha o motivo</option>
-                  <option value="copia_nao_autorizada">Cópia não autorizada de obra de terceiros</option>
-                  <option value="isrc_terceiro">ISRC ou metadados de gravação comercial</option>
-                  <option value="sample_nao_declarado">Sample ou trecho não declarado</option>
+                  <option value="copia_nao_autorizada">C├│pia n├úo autorizada de obra de terceiros</option>
+                  <option value="isrc_terceiro">ISRC ou metadados de grava├º├úo comercial</option>
+                  <option value="sample_nao_declarado">Sample ou trecho n├úo declarado</option>
                   <option value="letra_plagiada">Letra plagiada de outra obra</option>
                   <option value="outro">Outro motivo</option>
                 </select>
               </div>
               <div className="space-y-1">
                 <label className="block text-[10px] uppercase tracking-widest text-white/45">
-                  Descrição adicional (opcional)
+                  Descri├º├úo adicional (opcional)
                 </label>
                 <textarea
                   value={reportDescription}
                   onChange={(e) => setReportDescription(e.target.value)}
                   rows={3}
                   className="w-full px-3 py-2.5 rounded-lg border border-white/10 bg-white/[0.03] text-sm text-white focus:border-gold-premium/50 outline-none"
-                  placeholder="Detalhes que ajudem na análise..."
+                  placeholder="Detalhes que ajudem na an├ílise..."
                 />
               </div>
               <div className="flex gap-3 pt-4">
@@ -543,7 +559,7 @@ export default function MasterDetail() {
                   disabled={reporting}
                   className="flex-1 py-2.5 rounded-lg bg-gold-premium text-[#0A0E17] text-[10px] font-bold uppercase tracking-widest disabled:opacity-50 transition-colors"
                 >
-                  {reporting ? 'Enviando...' : 'Registrar denúncia'}
+                  {reporting ? 'Enviando...' : 'Registrar den├║ncia'}
                 </button>
               </div>
             </form>
@@ -575,16 +591,16 @@ function PriceCard({ modalidade, price, disabled, onClick }) {
       <p className="mt-2 text-3xl font-black text-white">{formatCurrency(price)}</p>
       <p className="mt-2 text-[11px] text-white/40 min-h-[32px]">
         {exclusiva
-          ? 'A obra sai da vitrine após a confirmação do pagamento.'
-          : 'Uso em produção própria, com crédito ao artista.'}
+          ? 'A obra sai da vitrine ap├│s a confirma├º├úo do pagamento.'
+          : 'Uso em produ├º├úo pr├│pria, com cr├®dito ao artista.'}
       </p>
       <button
         type="button"
         onClick={onClick}
         disabled={disabled}
-        className="mt-4 w-full py-3 rounded-xl text-[11px] font-bold uppercase tracking-widest bg-gold-premium text-[#0A0E17] hover:bg-gold-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+        className="mt-4 w-full py-3 rounded-xl text-[11px] font-black uppercase tracking-widest bg-gold-premium text-[#0A0E17] hover:bg-gold-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
       >
-        {disabled ? 'Indisponível' : exclusiva ? 'Adquirir exclusiva' : 'Comprar licença'}
+        {disabled ? 'Indispon├¡vel' : exclusiva ? 'Adquirir exclusiva' : 'Comprar licen├ºa'}
       </button>
     </div>
   );
